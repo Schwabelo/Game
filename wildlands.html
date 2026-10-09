@@ -1,0 +1,792 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>Wildlands</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b1220;overflow:hidden;font-family:system-ui,sans-serif}
+  canvas{display:block;width:100vw;height:100vh;cursor:crosshair}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+// ======================================================================
+//  WILDLANDS — an endless procedurally generated open world
+// ======================================================================
+const cv = document.getElementById('c'), ctx = cv.getContext('2d');
+let W = 0, H = 0, DPR = 1, S = 1, VW = 0, VH = 0;
+function resize() {
+  DPR = Math.min(devicePixelRatio || 1, 2);
+  W = innerWidth; H = innerHeight; cv.width = W * DPR; cv.height = H * DPR;
+  S = Math.max(0.8, Math.min(1.5, H / 720)); VW = W / S; VH = H / S;
+}
+addEventListener('resize', resize); resize();
+
+const TAU = Math.PI * 2;
+const rand = (a, b) => a + Math.random() * (b - a);
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const SAVE_KEY = 'wildlands_save_v1';
+
+// ---------- deterministic noise ----------
+let SEED = 1;
+function hash2(x, y, s) {
+  let h = (Math.imul(x | 0, 374761393) + Math.imul(y | 0, 668265263) + Math.imul(s | 0, 1442695041)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177); h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
+}
+function vnoise(x, y, s) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = hash2(xi, yi, s), b = hash2(xi + 1, yi, s), c = hash2(xi, yi + 1, s), d = hash2(xi + 1, yi + 1, s);
+  return lerp(lerp(a, b, u), lerp(c, d, u), v);
+}
+function fbm(x, y, s, oct) {
+  let a = 0.5, f = 1, sum = 0, n = 0;
+  for (let i = 0; i < oct; i++) { sum += vnoise(x * f, y * f, s + i * 101) * a; n += a; a *= 0.5; f *= 2; }
+  return sum / n;
+}
+function mulberry(a) { return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
+
+// ---------- terrain ----------
+const T = 32, CS = 16, CP = T * CS;
+const DEEP = 0, SHALLOW = 1, SAND = 2, GRASS = 3, FOREST = 4, DESERT = 5, SNOW = 6, ROCK = 7, CLIFF = 8;
+const TCOL = ['#17406e', '#2a74ad', '#e6d59a', '#5aa14a', '#3f8442', '#dcb96e', '#eef3f7', '#8c8c93', '#4a4a53'];
+const TNAME = ['Deep sea', 'Shallows', 'Beach', 'Grassland', 'Forest', 'Desert', 'Tundra', 'Highlands', 'Cliffs'];
+
+function elev(tx, ty) { return fbm(tx * 0.014 + SEED * 0.17, ty * 0.014 - SEED * 0.11, SEED, 5); }
+function tileCompute(tx, ty) {
+  const e = elev(tx, ty);
+  if (e < 0.42) return DEEP;
+  if (e < 0.46) return SHALLOW;
+  if (e < 0.485) return SAND;
+  if (e > 0.64) return (e > 0.69 && fbm(tx * 0.09, ty * 0.09, SEED + 3, 2) > 0.48) ? CLIFF : ROCK;
+  const tp = fbm(tx * 0.006 + 40, ty * 0.006, SEED + 7, 3), mo = fbm(tx * 0.01, ty * 0.01 + 90, SEED + 13, 3);
+  if (tp < 0.42) return SNOW;
+  if (tp > 0.58 && mo < 0.5) return DESERT;
+  if (mo > 0.5) return FOREST;
+  return GRASS;
+}
+const chunkTiles = new Map();
+function getChunkTiles(cx, cy) {
+  const k = cx + ',' + cy; let a = chunkTiles.get(k);
+  if (!a) { a = new Uint8Array(CS * CS); for (let j = 0; j < CS; j++) for (let i = 0; i < CS; i++) a[j * CS + i] = tileCompute(cx * CS + i, cy * CS + j); chunkTiles.set(k, a); }
+  return a;
+}
+function tileAt(tx, ty) {
+  const cx = Math.floor(tx / CS), cy = Math.floor(ty / CS);
+  return getChunkTiles(cx, cy)[(ty - cy * CS) * CS + (tx - cx * CS)];
+}
+const tileAtPx = (x, y) => tileAt(Math.floor(x / T), Math.floor(y / T));
+
+const chunkCanvases = new Map();
+function getChunkCanvas(cx, cy) {
+  const k = cx + ',' + cy; let c = chunkCanvases.get(k);
+  if (c) return c;
+  c = document.createElement('canvas'); c.width = c.height = CP;
+  const g = c.getContext('2d'), tiles = getChunkTiles(cx, cy);
+  for (let j = 0; j < CS; j++) for (let i = 0; i < CS; i++) {
+    const t = tiles[j * CS + i], tx = cx * CS + i, ty = cy * CS + j;
+    g.fillStyle = TCOL[t]; g.fillRect(i * T, j * T, T, T);
+    const r = hash2(tx, ty, 9);
+    g.fillStyle = r > 0.5 ? 'rgba(255,255,255,0.05)' : 'rgba(0,0,0,0.06)'; g.fillRect(i * T, j * T, T, T);
+    if ((t === GRASS || t === FOREST) && r > 0.7) { g.strokeStyle = 'rgba(20,70,20,0.45)'; g.lineWidth = 1.5; g.beginPath(); const x = i * T + r * 20 + 4, y = j * T + hash2(tx, ty, 4) * 20 + 8; g.moveTo(x, y); g.lineTo(x - 2, y - 6); g.moveTo(x, y); g.lineTo(x + 3, y - 5); g.stroke(); }
+    if (t === SAND && r > 0.8) { g.fillStyle = 'rgba(160,130,60,0.35)'; g.fillRect(i * T + r * 22, j * T + 10, 3, 2); }
+    if (t === ROCK && r > 0.75) { g.fillStyle = 'rgba(60,60,70,0.35)'; g.fillRect(i * T + 6, j * T + r * 18, 8, 4); }
+    if (t === CLIFF) { g.strokeStyle = 'rgba(0,0,0,0.3)'; g.lineWidth = 2; g.beginPath(); g.moveTo(i * T, j * T + 8 + r * 12); g.lineTo(i * T + T, j * T + 14 + r * 10); g.stroke(); }
+    // shore foam: lighten water tiles next to land
+    if (t === SHALLOW) { g.fillStyle = 'rgba(255,255,255,0.08)'; g.fillRect(i * T, j * T, T, T); }
+  }
+  chunkCanvases.set(k, c);
+  if (chunkCanvases.size > 90) chunkCanvases.delete(chunkCanvases.keys().next().value);
+  return c;
+}
+
+// ---------- objects (trees, rocks, villages …) ----------
+const OBJ = {
+  tree:   { r: 11, hp: 6,  tool: 'axe',  yield: ['wood', 3, 5] },
+  pine:   { r: 10, hp: 6,  tool: 'axe',  yield: ['wood', 3, 5] },
+  rock:   { r: 12, hp: 8,  tool: 'pick', yield: ['stone', 2, 4] },
+  ore:    { r: 12, hp: 12, tool: 'pick', needTool: true, yield: ['iron', 1, 3] },
+  bush:   { r: 9,  hp: 1,  tool: null,   yield: ['berries', 2, 4] },
+  cactus: { r: 8,  hp: 3,  tool: null,   yield: ['berries', 1, 2] },
+  house:  { r: 30, hp: 1e9 }, tower: { r: 22, hp: 1e9 }, chest: { r: 12, hp: 1e9 }, npc: { r: 10, hp: 1e9, passable: true },
+};
+const RESPAWN = 420;
+const chunkObjs = new Map();
+function getChunkObjs(cx, cy) {
+  const key = cx + ',' + cy; let list = chunkObjs.get(key);
+  if (list) return list;
+  list = [];
+  const tiles = getChunkTiles(cx, cy), rnd = mulberry(Math.floor(hash2(cx, cy, SEED + 55) * 4e9));
+  const add = (kind, x, y, extra) => { const o = Object.assign({ kind, x, y, r: OBJ[kind].r, id: key + ':' + list.length, v: rnd() }, extra); o.maxhp = OBJ[kind].hp; list.push(o); };
+  for (let j = 0; j < CS; j++) for (let i = 0; i < CS; i++) {
+    const t = tiles[j * CS + i], r = rnd(), x = (cx * CS + i) * T + T / 2 + rnd() * 14 - 7, y = (cy * CS + j) * T + T / 2 + rnd() * 14 - 7;
+    if (Math.abs(x) < 90 && Math.abs(y) < 90) continue; // keep spawn clear
+    switch (t) {
+      case GRASS: if (r < 0.04) add('tree', x, y); else if (r < 0.055) add('bush', x, y); else if (r < 0.063) add('rock', x, y); break;
+      case FOREST: if (r < 0.2) add('tree', x, y); else if (r < 0.225) add('bush', x, y); else if (r < 0.233) add('rock', x, y); break;
+      case DESERT: if (r < 0.025) add('cactus', x, y); else if (r < 0.04) add('rock', x, y); break;
+      case SNOW: if (r < 0.08) add('pine', x, y); else if (r < 0.095) add('rock', x, y); break;
+      case ROCK: if (r < 0.05) add('rock', x, y); else if (r < 0.075) add('ore', x, y); else if (r < 0.085) add('pine', x, y); break;
+      case SAND: if (r < 0.006) add('rock', x, y); break;
+    }
+  }
+  // structures
+  const cxp = cx * CP + CP / 2, cyp = cy * CP + CP / 2, tcen = tileAtPx(cxp, cyp), s = rnd();
+  if (Math.abs(cx) + Math.abs(cy) > 0) {
+    if ((tcen === GRASS || tcen === FOREST) && s < 0.07) { // village
+      list = list.filter(o => (o.x - cxp) ** 2 + (o.y - cyp) ** 2 > 150 ** 2);
+      chunkObjs.set(key, list);
+      const vid = 'v' + key; const n = 3 + Math.floor(rnd() * 2);
+      for (let h = 0; h < n; h++) { const a = h * TAU / n + rnd() * 0.4; add('house', cxp + Math.cos(a) * 90, cyp + Math.sin(a) * 80, { noRespawn: true }); }
+      add('npc', cxp, cyp + 6, { vid, noRespawn: true, hue: Math.floor(rnd() * 360), name: NAMES[Math.floor(rnd() * NAMES.length)] });
+    } else if (s > 0.07 && s < 0.12 && tcen >= SAND && tcen <= SNOW) add('chest', cxp + rnd() * 100 - 50, cyp + rnd() * 100 - 50, { noRespawn: true });
+    else if (s > 0.12 && s < 0.145 && tcen >= SAND && tcen <= ROCK) add('tower', cxp, cyp, { noRespawn: true });
+  }
+  chunkObjs.set(key, list);
+  return list;
+}
+const NAMES = ['Mira', 'Tobin', 'Hale', 'Edda', 'Corwin', 'Lysa', 'Bram', 'Odessa', 'Fenn', 'Ilsa', 'Garrick', 'Nell'];
+
+let gone = {}, dmgMap = {}, hitFx = {};
+function alive(o) {
+  const g = gone[o.id]; if (g === undefined) return true;
+  if (o.noRespawn) return false;
+  if (G.time - g > RESPAWN) { delete gone[o.id]; delete dmgMap[o.id]; return true; }
+  return false;
+}
+function objsNear(x, y, rad) {
+  const out = [], c0x = Math.floor((x - rad) / CP), c1x = Math.floor((x + rad) / CP), c0y = Math.floor((y - rad) / CP), c1y = Math.floor((y + rad) / CP);
+  for (let cy = c0y; cy <= c1y; cy++) for (let cx = c0x; cx <= c1x; cx++)
+    for (const o of getChunkObjs(cx, cy)) if (Math.abs(o.x - x) < rad && Math.abs(o.y - y) < rad && alive(o)) out.push(o);
+  return out;
+}
+
+// ---------- game state ----------
+const G = { state: 'title', time: 0, shake: 0 };
+let P, mobs, parts, floaters, projectiles, logMsgs, explored, found, knownV, campfires, killCount, qCount, bossDead, lair, discovered;
+let cam = { x: 0, y: 0 }, mouse = { x: 0, y: 0, down: false }, keys = {}, ui = null, showMap = false, showCraft = false, saveT = 0, spawnT = 0, mapDirty = 0;
+const DAY = 300;
+const lightLevel = () => { const tod = (G.time / DAY + 0.2) % 1; return clamp(0.5 + Math.cos(TAU * (tod - 0.25)) * 0.9, 0, 1); };
+const dayNumber = () => Math.floor((G.time / DAY + 0.2)) + 1;
+
+function walkableTile(t) { return t !== CLIFF && (t !== DEEP || P.inv.raft > 0); }
+function mobWalkable(x, y) { const t = tileAtPx(x, y); return t >= SAND && t <= ROCK; }
+
+function newGame(seed) {
+  SEED = seed; chunkTiles.clear(); chunkCanvases.clear(); chunkObjs.clear();
+  gone = {}; dmgMap = {}; hitFx = {}; mobs = []; parts = []; floaters = []; projectiles = []; logMsgs = [];
+  explored = new Set(); found = {}; knownV = {}; campfires = []; killCount = {}; qCount = {}; bossDead = false; discovered = 0;
+  G.time = 0; G.state = 'play'; ui = null;
+  P = { x: 0, y: 0, hp: 100, maxHp: 100, hunger: 100, face: 0, atkT: 0, swing: 0, inv: { wood: 0, stone: 0, iron: 0, berries: 0, meat: 0, cooked: 0, gold: 0, axe: 0, pick: 0, sword: 0, isword: 0, armor: 0, raft: 0 }, quest: null, hurtT: 0, step: 0 };
+  // find a pleasant start tile
+  outer: for (let r = 0; r < 400; r++) for (let a = 0; a < Math.max(1, r * 6); a++) {
+    const ang = a / Math.max(1, r * 6) * TAU, tx = Math.round(Math.cos(ang) * r), ty = Math.round(Math.sin(ang) * r);
+    if (tileAt(tx, ty) === GRASS && tileAt(tx + 2, ty) !== DEEP && tileAt(tx - 2, ty) !== CLIFF) { P.x = tx * T + 16; P.y = ty * T + 16; break outer; }
+  }
+  P.spawn = { x: P.x, y: P.y };
+  // boss lair: far away on land
+  const la = hash2(SEED, 1, 77) * TAU; lair = null;
+  for (let d = 5200; d < 9000 && !lair; d += 160) for (let k = 0; k < 24; k++) {
+    const x = P.x + Math.cos(la + k * 0.07) * d, y = P.y + Math.sin(la + k * 0.07) * d, t = tileAtPx(x, y);
+    if (t === GRASS || t === FOREST || t === ROCK || t === DESERT || t === SNOW) { lair = { x, y, revealed: false }; break; }
+  }
+  cam.x = P.x; cam.y = P.y;
+  say('Welcome to the Wildlands. Gather wood by punching trees (hold click), then press C to craft.', 8);
+}
+
+function saveGame() {
+  try {
+    localStorage.setItem(SAVE_KEY, JSON.stringify({ seed: SEED, time: G.time, P: { x: P.x, y: P.y, hp: P.hp, maxHp: P.maxHp, hunger: P.hunger, inv: P.inv, quest: P.quest, spawn: P.spawn },
+      gone, dmgMap, explored: [...explored], found, knownV, campfires, killCount, qCount, bossDead, discovered, lairRev: lair && lair.revealed }));
+  } catch (e) {}
+}
+function loadGame() {
+  try {
+    const s = JSON.parse(localStorage.getItem(SAVE_KEY)); if (!s) return false;
+    newGame(s.seed);
+    Object.assign(P, s.P); P.inv = Object.assign({}, P.inv, s.P.inv); G.time = s.time; gone = s.gone || {}; dmgMap = s.dmgMap || {};
+    explored = new Set(s.explored); found = s.found || {}; knownV = s.knownV || {}; campfires = s.campfires || []; killCount = s.killCount || {}; qCount = s.qCount || {};
+    bossDead = !!s.bossDead; discovered = s.discovered || 0; if (lair) lair.revealed = !!s.lairRev;
+    cam.x = P.x; cam.y = P.y; logMsgs = []; say('Game loaded.', 3); return true;
+  } catch (e) { return false; }
+}
+const hasSave = () => { try { return !!localStorage.getItem(SAVE_KEY); } catch (e) { return false; } };
+
+// ---------- messages / fx ----------
+function say(s, t = 4) { logMsgs.push({ s, t }); if (logMsgs.length > 5) logMsgs.shift(); }
+function floatText(x, y, s, col = '#fff', size = 14) { floaters.push({ x, y, s, col, size, t: 0.9 }); }
+function burst(x, y, col, n = 8, spd = 100) { for (let i = 0; i < n; i++) { const a = rand(0, TAU), v = rand(spd * 0.3, spd); parts.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 20, t: rand(0.3, 0.7), col, r: rand(1.5, 3.5) }); } }
+
+let actx = null, muted = false;
+function audio() { if (!actx) { try { actx = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) {} } if (actx && actx.state === 'suspended') actx.resume(); }
+function beep(f, d, type = 'square', v = 0.04, slide = 0) {
+  if (!actx || muted) return; const t = actx.currentTime, o = actx.createOscillator(), g = actx.createGain();
+  o.type = type; o.frequency.setValueAtTime(f, t); if (slide) o.frequency.exponentialRampToValueAtTime(Math.max(30, f + slide), t + d);
+  g.gain.setValueAtTime(v, t); g.gain.exponentialRampToValueAtTime(0.0001, t + d); o.connect(g); g.connect(actx.destination); o.start(t); o.stop(t + d);
+}
+const sfx = { hit: () => beep(180, .08, 'square', .04, -80), chop: () => beep(120, .07, 'triangle', .06, -30), get: () => beep(700, .08, 'sine', .05, 300), hurt: () => beep(110, .25, 'sawtooth', .09, -60), craft: () => { beep(500, .08, 'square', .05); setTimeout(() => beep(750, .1, 'square', .05), 70); }, boss: () => beep(60, .9, 'sawtooth', .12, -10) };
+
+// ---------- crafting ----------
+const RECIPES = [
+  { id: 'axe', name: 'Stone Axe', desc: 'Chop trees 3× faster', cost: { wood: 3, stone: 2 }, once: true },
+  { id: 'pick', name: 'Pickaxe', desc: 'Mine rock fast, required for iron ore', cost: { wood: 3, stone: 3 }, once: true },
+  { id: 'sword', name: 'Stone Sword', desc: 'Damage 14, longer reach', cost: { wood: 2, stone: 4 }, once: true },
+  { id: 'isword', name: 'Iron Sword', desc: 'Damage 26', cost: { wood: 2, iron: 4 }, once: true, needs: 'sword' },
+  { id: 'armor', name: 'Iron Armor', desc: 'Take 45% less damage', cost: { iron: 7 }, once: true },
+  { id: 'campfire', name: 'Campfire', desc: 'Place here: light, safety, heals, cooking, respawn point', cost: { wood: 5, stone: 3 } },
+  { id: 'cooked', name: 'Cook Meat', desc: 'Needs a nearby campfire. Restores 45 food', cost: { meat: 1 }, near: 'campfire', give: 1 },
+  { id: 'raft', name: 'Raft', desc: 'Sail across deep water', cost: { wood: 14 }, once: true },
+];
+const canCraft = r => Object.entries(r.cost).every(([k, v]) => P.inv[k] >= v) && !(r.once && P.inv[r.id] > 0) && (!r.needs || P.inv[r.needs] > 0) && (!r.near || campfires.some(c => Math.hypot(c.x - P.x, c.y - P.y) < 110));
+function craft(r) {
+  if (!canCraft(r)) { say(r.near ? 'You need to be near a campfire.' : 'Missing materials.', 2); return; }
+  for (const [k, v] of Object.entries(r.cost)) P.inv[k] -= v;
+  if (r.id === 'campfire') { campfires.push({ x: P.x, y: P.y + 14 }); say('Campfire placed. Stay close to heal and stay safe.', 4); }
+  else P.inv[r.id] += r.give || 1;
+  sfx.craft(); floatText(P.x, P.y - 24, '+' + r.name, '#ffd166');
+  saveGame();
+}
+const tools = () => ({ axe: P.inv.axe > 0, pick: P.inv.pick > 0 });
+const weaponDmg = () => P.inv.isword ? 26 : P.inv.sword ? 14 : 5;
+const weaponRange = () => P.inv.isword ? 66 : P.inv.sword ? 60 : 48;
+
+// ---------- input ----------
+addEventListener('keydown', e => {
+  audio(); keys[e.code] = true;
+  if (['Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Tab'].includes(e.code)) e.preventDefault();
+  if (G.state === 'title') { if (e.code === 'Enter' && hasSave()) loadGame(); else if (e.code === 'KeyN' || (e.code === 'Enter' && !hasSave())) newGame(Math.floor(Math.random() * 99999) + 1); return; }
+  if (G.state === 'dead') { if (e.code === 'Enter' || e.code === 'Space') respawn(); return; }
+  if (e.code === 'KeyM') { showMap = !showMap; showCraft = false; mapDirty = 0; }
+  if (e.code === 'KeyC') { showCraft = !showCraft; showMap = false; }
+  if (e.code === 'Escape') { ui = null; showMap = false; showCraft = false; }
+  if (e.code === 'KeyE') interact();
+  if (e.code === 'KeyF') eat();
+  if (e.code === 'KeyV') muted = !muted;
+  if (ui) { const n = { Digit1: 0, Digit2: 1, Digit3: 2, Digit4: 3, Digit5: 4 }[e.code]; if (n !== undefined && ui.buttons[n]) pressBtn(ui.buttons[n]); }
+  else if (showCraft) { const n = e.code.startsWith('Digit') ? +e.code.slice(5) - 1 : -1; if (n >= 0 && RECIPES[n]) craft(RECIPES[n]); }
+});
+addEventListener('keyup', e => { keys[e.code] = false; });
+addEventListener('blur', () => { keys = {}; mouse.down = false; });
+cv.addEventListener('mousemove', e => { mouse.x = e.clientX; mouse.y = e.clientY; });
+cv.addEventListener('mousedown', e => {
+  audio(); mouse.x = e.clientX; mouse.y = e.clientY;
+  if (G.state === 'title') { if (hasSave() && e.clientX < W / 2) loadGame(); else newGame(Math.floor(Math.random() * 99999) + 1); return; }
+  if (G.state === 'dead') { respawn(); return; }
+  if (ui) { for (const b of ui.rects || []) if (e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) pressBtn(b.btn); return; }
+  if (showCraft) { for (const b of craftRects) if (e.clientX >= b.x && e.clientX <= b.x + b.w && e.clientY >= b.y && e.clientY <= b.y + b.h) craft(b.r); return; }
+  mouse.down = true;
+});
+addEventListener('mouseup', () => { mouse.down = false; });
+cv.addEventListener('contextmenu', e => e.preventDefault());
+// touch: left half = move stick, right half = attack, tap top-right = interact
+const touch = { id: null, ox: 0, oy: 0, x: 0, y: 0 };
+cv.addEventListener('touchstart', e => {
+  e.preventDefault(); audio();
+  for (const t of e.changedTouches) {
+    if (G.state === 'title') { newGame(Math.floor(Math.random() * 99999) + 1); return; }
+    if (G.state === 'dead') { respawn(); return; }
+    if (ui) { for (const b of ui.rects || []) if (t.clientX >= b.x && t.clientX <= b.x + b.w && t.clientY >= b.y && t.clientY <= b.y + b.h) pressBtn(b.btn); continue; }
+    if (t.clientX < W / 2 && touch.id === null) { touch.id = t.identifier; touch.ox = touch.x = t.clientX; touch.oy = touch.y = t.clientY; }
+    else { mouse.x = t.clientX; mouse.y = t.clientY; mouse.down = true; }
+  }
+}, { passive: false });
+cv.addEventListener('touchmove', e => { e.preventDefault(); for (const t of e.changedTouches) { if (t.identifier === touch.id) { touch.x = t.clientX; touch.y = t.clientY; } else { mouse.x = t.clientX; mouse.y = t.clientY; } } }, { passive: false });
+const tEnd = e => { for (const t of e.changedTouches) { if (t.identifier === touch.id) touch.id = null; else mouse.down = false; } };
+cv.addEventListener('touchend', tEnd); cv.addEventListener('touchcancel', tEnd);
+let craftRects = [];
+
+// ---------- interaction / dialogs ----------
+function nearestInteractable() {
+  let best = null, bd = 56 * 56;
+  for (const o of objsNear(P.x, P.y, 70)) {
+    if (!['npc', 'chest', 'tower'].includes(o.kind)) continue;
+    const d = (o.x - P.x) ** 2 + (o.y - P.y) ** 2 - (o.kind === 'tower' ? 600 : 0);
+    if (d < bd) { bd = d; best = o; }
+  }
+  return best;
+}
+function interact() {
+  if (ui) { ui = null; return; }
+  const o = nearestInteractable(); if (!o) return;
+  if (o.kind === 'chest') {
+    gone[o.id] = G.time; discovered++;
+    const gold = 8 + Math.floor(Math.random() * 25), loot = [['gold', gold]];
+    if (Math.random() < 0.7) loot.push(['iron', 1 + Math.floor(Math.random() * 3)]);
+    if (Math.random() < 0.6) loot.push(['cooked', 1 + Math.floor(Math.random() * 2)]);
+    if (Math.random() < 0.4) loot.push(['stone', 4]);
+    loot.forEach(([k, v]) => { P.inv[k] += v; });
+    say('Chest: ' + loot.map(([k, v]) => `${v} ${k}`).join(', '), 5); sfx.get(); burst(o.x, o.y, '#ffd166', 14, 120); saveGame();
+  } else if (o.kind === 'tower') {
+    if (!found[o.id]) {
+      found[o.id] = { x: o.x, y: o.y }; discovered++;
+      const pcx = Math.floor(o.x / CP), pcy = Math.floor(o.y / CP);
+      for (let dy = -9; dy <= 9; dy++) for (let dx = -9; dx <= 9; dx++) explored.add((pcx + dx) * 100003 + (pcy + dy));
+      const n = Object.keys(found).length; say(`You climb the watchtower and survey the land. (${n} tower${n > 1 ? 's' : ''} found)`, 5); sfx.craft();
+      if (n === 3 && lair) { lair.revealed = true; say('Far away, you spot something huge stirring. A GUARDIAN lair has been marked on your map (M).', 8); }
+      saveGame();
+    } else say('You already surveyed from this tower.', 2);
+  } else if (o.kind === 'npc') openVillager(o);
+}
+function genQuest(vid) {
+  const n = qCount[vid] || 0, r = hash2(n * 31 + vid.length, vid.charCodeAt(1) + vid.charCodeAt(vid.length - 1), SEED);
+  const pool = [
+    { t: 'gather', item: 'wood', n: 12, gold: 20, txt: 'Our palisade needs mending. Bring 12 wood.' },
+    { t: 'gather', item: 'stone', n: 10, gold: 22, txt: 'We need stone for a new well. Bring 10 stone.' },
+    { t: 'gather', item: 'berries', n: 8, gold: 14, txt: 'The children are hungry. Bring 8 berries.' },
+    { t: 'gather', item: 'meat', n: 4, gold: 24, txt: 'Our larder is empty. Bring 4 raw meat.' },
+    { t: 'gather', item: 'iron', n: 5, gold: 45, txt: 'The smith is out of iron. Bring 5 iron.' },
+    { t: 'kill', mob: 'shade', n: 4, gold: 40, txt: 'Shades haunt our nights. Slay 4 of them.' },
+    { t: 'kill', mob: 'boar', n: 3, gold: 28, txt: 'Boars ravage our fields. Hunt 3 boars.' },
+    { t: 'kill', mob: 'wolf', n: 2, gold: 50, txt: 'Wolves took our sheep. Kill 2 wolves.' },
+  ];
+  return Object.assign({ vid }, pool[Math.floor(r * pool.length)]);
+}
+function questProgress(q) { return q.t === 'gather' ? Math.min(q.n, P.inv[q.item]) : Math.min(q.n, (killCount[q.mob] || 0) - q.base); }
+function openVillager(o) {
+  const vid = o.vid, mine = P.quest && P.quest.vid === vid, q = mine ? P.quest : genQuest(vid), buttons = [];
+  const lines = [`"${mine ? 'Any progress?' : q.txt}"`];
+  if (mine) {
+    const pr = questProgress(q); lines.push(`Progress: ${pr}/${q.n}   Reward: ${q.gold} gold`);
+    buttons.push({ label: pr >= q.n ? 'Turn in quest' : 'Not yet…', fn: () => { if (pr >= q.n) { if (q.t === 'gather') P.inv[q.item] -= q.n; P.inv.gold += q.gold; P.quest = null; qCount[vid] = (qCount[vid] || 0) + 1; say(`Quest complete! +${q.gold} gold`, 4); sfx.craft(); saveGame(); } ui = null; } });
+  } else if (!P.quest) {
+    lines.push(`Reward: ${q.gold} gold`);
+    buttons.push({ label: 'Accept quest', fn: () => { P.quest = Object.assign({}, q, { base: q.t === 'kill' ? (killCount[q.mob] || 0) : 0 }); say('Quest accepted: ' + q.txt, 5); ui = null; } });
+  } else { lines.push('(Finish your current quest first.)'); }
+  buttons.push({ label: 'Buy bread (8g) — +45 food', fn: () => buy(8, () => { P.hunger = Math.min(100, P.hunger + 45); }) });
+  buttons.push({ label: 'Healing herbs (15g) — full HP', fn: () => buy(15, () => { P.hp = P.maxHp; }) });
+  buttons.push({ label: 'Heart fruit (60g) — +20 max HP', fn: () => buy(60, () => { P.maxHp += 20; P.hp += 20; }) });
+  buttons.push({ label: 'Leave', fn: () => { ui = null; } });
+  ui = { title: o.name + ' of the village', lines, buttons, rects: [] };
+  knownV[vid] = { x: o.x, y: o.y };
+}
+function buy(cost, fn) { if (P.inv.gold < cost) { say('Not enough gold.', 2); return; } P.inv.gold -= cost; fn(); sfx.get(); saveGame(); }
+function pressBtn(b) { b.fn(); }
+function eat() {
+  if (P.inv.cooked > 0) { P.inv.cooked--; P.hunger = Math.min(100, P.hunger + 45); P.hp = Math.min(P.maxHp, P.hp + 10); floatText(P.x, P.y - 24, 'Yum!', '#ffb86b'); sfx.get(); }
+  else if (P.inv.berries > 0) { P.inv.berries--; P.hunger = Math.min(100, P.hunger + 9); floatText(P.x, P.y - 24, '+food', '#ff7aa2'); sfx.get(); }
+  else if (P.inv.meat > 0) { P.inv.meat--; P.hunger = Math.min(100, P.hunger + 14); P.hp -= 3; floatText(P.x, P.y - 24, 'Raw… -3hp', '#ff7a7a'); }
+  else say('You have nothing to eat.', 2);
+}
+
+// ---------- mobs ----------
+const MOBS = {
+  deer:  { hp: 20, spd: 95, r: 11, drop: ['meat', 2, 2], col: '#c8935a' },
+  boar:  { hp: 40, spd: 105, r: 12, drop: ['meat', 2, 3], dmg: 10, col: '#7a5a48' },
+  shade: { hp: 35, spd: 82, r: 11, drop: ['gold', 3, 7], dmg: 11, col: '#6b5bd6', hostile: true },
+  wolf:  { hp: 45, spd: 135, r: 11, drop: ['meat', 1, 2], dmg: 13, col: '#9aa4b2', hostile: true },
+  guardian: { hp: 900, spd: 60, r: 40, drop: ['gold', 150, 200], dmg: 25, col: '#d94f6a', boss: true },
+};
+function spawnMob(type, x, y) {
+  const d = MOBS[type]; const m = { type, x, y, vx: 0, vy: 0, hp: d.hp, maxHp: d.hp, r: d.r, wander: rand(0, TAU), wt: rand(1, 4), atkT: 0, flash: 0, angry: false, phase: 0, t: 0 };
+  mobs.push(m); return m;
+}
+function spawnLogic(dt) {
+  spawnT -= dt; if (spawnT > 0) return; spawnT = 1.2;
+  const light = lightLevel(), night = light < 0.35;
+  const near = mobs.filter(m => !m.boss && Math.hypot(m.x - P.x, m.y - P.y) < 800);
+  const cap = night ? 9 : 6; if (near.length >= cap) return;
+  const a = rand(0, TAU), d = rand(480, 700), x = P.x + Math.cos(a) * d, y = P.y + Math.sin(a) * d, t = tileAtPx(x, y);
+  if (!mobWalkable(x, y)) return;
+  if (campfires.some(c => Math.hypot(c.x - x, c.y - y) < 260)) return;
+  if (night) { if (t === SNOW || (t === FOREST && Math.random() < 0.3)) spawnMob('wolf', x, y); else spawnMob('shade', x, y); }
+  else if (t === GRASS || t === FOREST) spawnMob(Math.random() < 0.65 ? 'deer' : 'boar', x, y);
+  else if (t === SNOW && Math.random() < 0.3) spawnMob('wolf', x, y);
+}
+function tryMove(o, dx, dy, r, land = true) {
+  const ok = (x, y) => { if (land) return mobWalkable(x, y); const t = tileAtPx(x, y); return walkableTile(t); };
+  if (dx && ok(o.x + dx + Math.sign(dx) * r, o.y) && ok(o.x + dx + Math.sign(dx) * r, o.y + r * 0.6) && ok(o.x + dx + Math.sign(dx) * r, o.y - r * 0.6)) o.x += dx;
+  if (dy && ok(o.x, o.y + dy + Math.sign(dy) * r) && ok(o.x + r * 0.6, o.y + dy + Math.sign(dy) * r) && ok(o.x - r * 0.6, o.y + dy + Math.sign(dy) * r)) o.y += dy;
+}
+function hurtPlayer(dmg, fromX, fromY) {
+  if (P.hurtT > 0) return;
+  dmg *= P.inv.armor ? 0.55 : 1; P.hp -= dmg; P.hurtT = 0.6; G.shake = 8; sfx.hurt();
+  floatText(P.x, P.y - 24, '-' + Math.round(dmg), '#ff5a5a', 18); burst(P.x, P.y, '#ff5a5a', 8);
+  const a = Math.atan2(P.y - fromY, P.x - fromX); tryMove(P, Math.cos(a) * 14, Math.sin(a) * 14, 9, false);
+  if (P.hp <= 0) { G.state = 'dead'; P.inv.gold = Math.floor(P.inv.gold / 2); }
+}
+function respawn() {
+  const cf = campfires.length ? campfires.reduce((b, c) => Math.hypot(c.x - P.x, c.y - P.y) < Math.hypot(b.x - P.x, b.y - P.y) ? c : b) : P.spawn;
+  P.x = cf.x; P.y = cf.y; P.hp = P.maxHp * 0.6; P.hunger = Math.max(P.hunger, 40); P.hurtT = 2; mobs = mobs.filter(m => m.boss); G.state = 'play'; cam.x = P.x; cam.y = P.y;
+  say('You wake up, aching. (Lost half your gold.)', 4); saveGame();
+}
+function killMob(m) {
+  const d = MOBS[m.type]; m.dead = true; killCount[m.type] = (killCount[m.type] || 0) + 1;
+  const [item, a, b] = d.drop, n = a + Math.floor(Math.random() * (b - a + 1)); P.inv[item] += n;
+  floatText(m.x, m.y - 18, `+${n} ${item}`, '#ffd166'); burst(m.x, m.y, d.col, 14, 150); sfx.get();
+  if (m.boss) { bossDead = true; say('THE GUARDIAN HAS FALLEN. You have saved the Wildlands! (Keep exploring as long as you like.)', 12); G.shake = 20; P.inv.iron += 10; saveGame(); }
+}
+function updateMobs(dt) {
+  const light = lightLevel();
+  for (const m of mobs) {
+    const d = MOBS[m.type]; m.flash -= dt; m.atkT -= dt; m.t += dt;
+    const dx = P.x - m.x, dy = P.y - m.y, dist = Math.hypot(dx, dy) || 1;
+    let mx = 0, my = 0, sp = d.spd;
+    const safe = campfires.some(c => Math.hypot(c.x - m.x, c.y - m.y) < 150);
+    if (d.hostile && safe) { m.hp -= 8 * dt; mx = -dx / dist; my = -dy / dist; if (m.hp <= 0) killMob(m); }
+    else if (m.type === 'deer') {
+      if (dist < 200) { mx = -dx / dist; my = -dy / dist; sp *= 1.2; } else { m.wt -= dt; if (m.wt <= 0) { m.wt = rand(1.5, 4); m.wander = Math.random() < 0.4 ? NaN : rand(0, TAU); } if (!isNaN(m.wander)) { mx = Math.cos(m.wander); my = Math.sin(m.wander); sp *= 0.35; } }
+    } else if (m.type === 'boar') {
+      if (m.angry && dist < 600) { mx = dx / dist; my = dy / dist; sp *= 1.1; } else { m.wt -= dt; if (m.wt <= 0) { m.wt = rand(1.5, 4); m.wander = Math.random() < 0.4 ? NaN : rand(0, TAU); } if (!isNaN(m.wander)) { mx = Math.cos(m.wander); my = Math.sin(m.wander); sp *= 0.3; } }
+    } else if (m.type === 'shade' || m.type === 'wolf') {
+      if (dist < 460) { mx = dx / dist; my = dy / dist; } else { m.wt -= dt; if (m.wt <= 0) { m.wt = rand(1, 3); m.wander = rand(0, TAU); } mx = Math.cos(m.wander) * 0.4; my = Math.sin(m.wander) * 0.4; }
+      if (m.type === 'shade' && light > 0.6) { m.hp -= 5 * dt; if (m.hp <= 0) { m.dead = true; burst(m.x, m.y, '#fff', 8); } }
+    } else if (m.boss) {
+      m.phase += dt;
+      if (m.charge > 0) { m.charge -= dt; mx = m.cdx; my = m.cdy; sp = 420; }
+      else if (dist < 900) { mx = dx / dist; my = dy / dist; sp = 55 + (1 - m.hp / m.maxHp) * 45; if (m.phase > 4) { m.phase = 0; m.charge = 0.7; m.cdx = dx / dist; m.cdy = dy / dist; m.tele = 0; }
+        m.shootT = (m.shootT || 3) - dt; if (m.shootT <= 0) { m.shootT = 3.2 - (1 - m.hp / m.maxHp) * 1.2; const n = 12 + Math.floor((1 - m.hp / m.maxHp) * 8), off = rand(0, TAU); for (let i = 0; i < n; i++) projectiles.push({ x: m.x, y: m.y, vx: Math.cos(off + i * TAU / n) * 170, vy: Math.sin(off + i * TAU / n) * 170, t: 5 }); sfx.boss(); } }
+    }
+    if (m.kx) { tryMove(m, m.kx * dt, m.ky * dt, m.r, !m.boss); m.kx *= 0.85; m.ky *= 0.85; if (Math.abs(m.kx) < 5) m.kx = m.ky = 0; }
+    tryMove(m, mx * sp * dt, my * sp * dt, m.r, true);
+    if (!m.boss) { for (const o of objsNear(m.x, m.y, 40)) { if (OBJ[o.kind].passable) continue; const ox = m.x - o.x, oy = m.y - o.y, od = Math.hypot(ox, oy) || 1, min = o.r + m.r; if (od < min) { m.x += ox / od * (min - od); m.y += oy / od * (min - od); } } }
+    if (d.dmg && dist < m.r + 11 && m.atkT <= 0 && (d.hostile || m.angry || m.boss)) { m.atkT = 1; hurtPlayer(d.dmg, m.x, m.y); }
+    if (Math.hypot(m.x - P.x, m.y - P.y) > 1100 && !m.boss) m.dead = true;
+  }
+  mobs = mobs.filter(m => !m.dead);
+  // projectiles
+  for (const p of projectiles) { p.x += p.vx * dt; p.y += p.vy * dt; p.t -= dt; if (Math.hypot(p.x - P.x, p.y - P.y) < 14) { p.t = 0; hurtPlayer(14, p.x - p.vx, p.y - p.vy); } }
+  projectiles = projectiles.filter(p => p.t > 0);
+  // boss lair trigger
+  if (lair && !bossDead && !mobs.some(m => m.boss) && Math.hypot(lair.x - P.x, lair.y - P.y) < 700) {
+    const b = spawnMob('guardian', lair.x, lair.y); b.boss = true; say('The GUARDIAN awakens!', 5); sfx.boss(); G.shake = 14;
+  }
+}
+
+// ---------- combat & gathering ----------
+function attack() {
+  P.atkT = P.inv.sword || P.inv.isword ? 0.32 : 0.42; P.swing = 0.18;
+  const range = weaponRange(), face = P.face; let hitAny = false;
+  // mobs
+  for (const m of mobs) {
+    const dx = m.x - P.x, dy = m.y - P.y, d = Math.hypot(dx, dy);
+    if (d < range + m.r) {
+      let da = Math.abs(Math.atan2(dy, dx) - face); da = Math.min(da, TAU - da);
+      if (da < 1.1 || d < m.r + 14) {
+        const dm = weaponDmg() * (Math.random() < 0.12 ? 2 : 1); m.hp -= dm; m.flash = 0.1; m.angry = true; hitAny = true;
+        if (!m.boss) { m.kx = dx / (d || 1) * 260; m.ky = dy / (d || 1) * 260; }
+        floatText(m.x, m.y - 16, Math.round(dm), dm > weaponDmg() ? '#ffea00' : '#fff'); burst(m.x, m.y, '#c33', 4, 90); sfx.hit();
+        if (m.hp <= 0 && !m.dead) killMob(m);
+      }
+    }
+  }
+  if (hitAny) { G.shake = Math.max(G.shake, 3); return; }
+  // resources: best target in arc
+  let best = null, bd = 1e9;
+  for (const o of objsNear(P.x + Math.cos(face) * 30, P.y + Math.sin(face) * 30, 70)) {
+    const def = OBJ[o.kind]; if (!def.yield) continue;
+    const dx = o.x - P.x, dy = o.y - P.y, d = Math.hypot(dx, dy); if (d > 46 + o.r) continue;
+    let da = Math.abs(Math.atan2(dy, dx) - face); da = Math.min(da, TAU - da); if (da > 1.2 && d > o.r + 16) continue;
+    if (d < bd) { bd = d; best = o; }
+  }
+  if (!best) return;
+  const def = OBJ[best.kind], tl = tools();
+  if (def.needTool && !tl[def.tool]) { floatText(best.x, best.y - 24, 'Needs a pickaxe', '#ff9e9e', 13); sfx.hit(); return; }
+  const dmg = (def.tool && tl[def.tool]) ? 3 + (def.tool === 'pick' ? 1 : 0) : 1;
+  dmgMap[best.id] = (dmgMap[best.id] || 0) + dmg; hitFx[best.id] = 0.15; sfx.chop();
+  burst(best.x, best.y - 6, best.kind === 'rock' || best.kind === 'ore' ? '#bbb' : best.kind === 'bush' ? '#4a4' : '#7a5a30', 5, 90);
+  if (dmgMap[best.id] >= best.maxhp) {
+    const [item, a, b] = def.yield, n = a + Math.floor(Math.random() * (b - a + 1)); P.inv[item] += n; gone[best.id] = G.time; delete dmgMap[best.id];
+    floatText(best.x, best.y - 20, `+${n} ${item}`, '#ffd166', 16); sfx.get(); burst(best.x, best.y, '#fff', 6, 80);
+    if (best.kind === 'cactus') hurtPlayerSoft(3);
+  }
+}
+function hurtPlayerSoft(d) { P.hp = Math.max(1, P.hp - d); floatText(P.x, P.y - 24, '-' + d, '#ff5a5a'); }
+
+// ---------- update ----------
+function update(dt) {
+  G.time += dt; P.atkT -= dt; P.swing -= dt; P.hurtT -= dt; G.shake *= Math.exp(-9 * dt);
+  // movement
+  let ix = 0, iy = 0;
+  if (keys.KeyA || keys.ArrowLeft) ix--; if (keys.KeyD || keys.ArrowRight) ix++; if (keys.KeyW || keys.ArrowUp) iy--; if (keys.KeyS || keys.ArrowDown) iy++;
+  if (touch.id !== null) { const dx = touch.x - touch.ox, dy = touch.y - touch.oy, l = Math.hypot(dx, dy); if (l > 8) { ix = dx / l * Math.min(1, l / 50); iy = dy / l * Math.min(1, l / 50); } }
+  const il = Math.hypot(ix, iy); if (il > 1) { ix /= il; iy /= il; }
+  const sprint = (keys.ShiftLeft || keys.ShiftRight) && il > 0 && P.hunger > 8;
+  const tile = tileAtPx(P.x, P.y);
+  let sp = 175 * (sprint ? 1.6 : 1); if (tile === SHALLOW) sp *= 0.7; if (tile === DEEP) sp *= 0.85; if (tile === SNOW) sp *= 0.92; if (tile === ROCK) sp *= 0.85;
+  if (ui || showMap || showCraft) { ix = iy = 0; }
+  tryMove(P, ix * sp * dt, iy * sp * dt, 9, false);
+  if (il > 0) P.step += dt * (sprint ? 14 : 9);
+  // aim
+  const wx = cam.x + (mouse.x - W / 2) / S, wy = cam.y + (mouse.y - H / 2) / S;
+  if (mouse.x || mouse.y) P.face = Math.atan2(wy - P.y, wx - P.x);
+  if (il > 0 && !(mouse.x || mouse.y)) P.face = Math.atan2(iy, ix);
+  // collisions with solid objects
+  for (const o of objsNear(P.x, P.y, 60)) {
+    if (OBJ[o.kind].passable || o.kind === 'chest' && false) continue;
+    const dx = P.x - o.x, dy = P.y - o.y, d = Math.hypot(dx, dy) || 1, min = o.r + 8;
+    if (d < min) { P.x += dx / d * (min - d); P.y += dy / d * (min - d); }
+  }
+  if (mouse.down && P.atkT <= 0 && !ui && !showMap && !showCraft) attack();
+  // hunger / health
+  P.hunger = Math.max(0, P.hunger - dt * (sprint ? 0.5 : 0.22));
+  const nearFire = campfires.some(c => Math.hypot(c.x - P.x, c.y - P.y) < 130);
+  if (P.hunger <= 0) { P.hp -= 1.5 * dt; if (P.hp <= 0) { G.state = 'dead'; P.inv.gold = Math.floor(P.inv.gold / 2); } }
+  else if (P.hunger > 40) P.hp = Math.min(P.maxHp, P.hp + dt * (nearFire ? 4 : 0.8));
+  if (nearFire && P.hunger > 0) P.hp = Math.min(P.maxHp, P.hp + dt * 2);
+  // exploration + village discovery
+  const pcx = Math.floor(P.x / CP), pcy = Math.floor(P.y / CP);
+  for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) explored.add((pcx + dx) * 100003 + (pcy + dy));
+  for (const o of objsNear(P.x, P.y, 420)) if (o.kind === 'npc' && !knownV[o.vid]) { knownV[o.vid] = { x: o.x, y: o.y }; discovered++; say(`You discovered a village: ${o.name}'s settlement.`, 4); }
+  spawnLogic(dt); updateMobs(dt);
+  for (const q of parts) { q.x += q.vx * dt; q.y += q.vy * dt; q.vy += 120 * dt; q.t -= dt; } parts = parts.filter(q => q.t > 0);
+  for (const f of floaters) { f.y -= 26 * dt; f.t -= dt; } floaters = floaters.filter(f => f.t > 0);
+  for (const m of logMsgs) m.t -= dt; logMsgs = logMsgs.filter(m => m.t > 0);
+  for (const k in hitFx) { hitFx[k] -= dt; if (hitFx[k] <= 0) delete hitFx[k]; }
+  cam.x += (P.x - cam.x) * (1 - Math.exp(-9 * dt)); cam.y += (P.y - cam.y) * (1 - Math.exp(-9 * dt));
+  saveT += dt; if (saveT > 20) { saveT = 0; saveGame(); }
+}
+
+// ---------- rendering ----------
+function drawObj(o) {
+  const x = o.x, y = o.y, sh = hitFx[o.id] ? Math.sin(G.time * 80) * 2 : 0;
+  ctx.save(); ctx.translate(x + sh, y);
+  const shadow = (w, h) => { ctx.fillStyle = 'rgba(0,0,0,0.22)'; ctx.beginPath(); ctx.ellipse(0, 4, w, h, 0, 0, TAU); ctx.fill(); };
+  switch (o.kind) {
+    case 'tree': { shadow(15, 6); ctx.fillStyle = '#6b4a2b'; ctx.fillRect(-3, -14, 6, 18); const g = 90 + o.v * 40; ctx.fillStyle = `rgb(40,${g + 30},45)`; ctx.beginPath(); ctx.arc(0, -24, 17, 0, TAU); ctx.arc(-9, -16, 11, 0, TAU); ctx.arc(9, -17, 11, 0, TAU); ctx.fill(); ctx.fillStyle = 'rgba(255,255,255,0.08)'; ctx.beginPath(); ctx.arc(-4, -28, 8, 0, TAU); ctx.fill(); break; }
+    case 'pine': { shadow(13, 5); ctx.fillStyle = '#5b4028'; ctx.fillRect(-2, -8, 4, 12); for (let i = 0; i < 3; i++) { ctx.fillStyle = i % 2 ? '#2f6b4f' : '#27583f'; ctx.beginPath(); ctx.moveTo(0, -42 + i * 10); ctx.lineTo(-15 + i * 2, -12 + i * 6 - 4); ctx.lineTo(15 - i * 2, -12 + i * 6 - 4); ctx.fill(); } ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.moveTo(0, -42); ctx.lineTo(-5, -33); ctx.lineTo(5, -33); ctx.fill(); break; }
+    case 'rock': { shadow(14, 6); ctx.fillStyle = '#8e8e96'; ctx.beginPath(); ctx.moveTo(-13, 3); ctx.lineTo(-9, -12); ctx.lineTo(4, -15); ctx.lineTo(13, -4); ctx.lineTo(10, 4); ctx.fill(); ctx.fillStyle = 'rgba(255,255,255,0.2)'; ctx.beginPath(); ctx.moveTo(-9, -12); ctx.lineTo(4, -15); ctx.lineTo(0, -5); ctx.fill(); break; }
+    case 'ore': { shadow(14, 6); ctx.fillStyle = '#6d6d78'; ctx.beginPath(); ctx.moveTo(-13, 3); ctx.lineTo(-9, -13); ctx.lineTo(4, -16); ctx.lineTo(13, -4); ctx.lineTo(10, 4); ctx.fill(); ctx.fillStyle = '#e8a05a'; for (const [a, b] of [[-5, -6], [3, -9], [6, -1], [-2, 0]]) ctx.fillRect(a, b, 4, 4); break; }
+    case 'bush': { shadow(11, 4); ctx.fillStyle = '#2f7a38'; ctx.beginPath(); ctx.arc(-4, -5, 8, 0, TAU); ctx.arc(5, -5, 8, 0, TAU); ctx.arc(0, -10, 8, 0, TAU); ctx.fill(); ctx.fillStyle = '#e84a6f'; for (const [a, b] of [[-5, -4], [4, -8], [6, -3], [-1, -11]]) { ctx.beginPath(); ctx.arc(a, b, 2, 0, TAU); ctx.fill(); } break; }
+    case 'cactus': { shadow(8, 3); ctx.fillStyle = '#3f8a4a'; ctx.fillRect(-3, -22, 6, 26); ctx.fillRect(-10, -16, 4, 8); ctx.fillRect(-10, -16, 8, 3); ctx.fillRect(6, -14, 4, 8); ctx.fillRect(2, -14, 8, 3); break; }
+    case 'house': { shadow(34, 10); ctx.fillStyle = '#b79b72'; ctx.fillRect(-28, -26, 56, 32); ctx.fillStyle = '#a0603c'; ctx.beginPath(); ctx.moveTo(-34, -24); ctx.lineTo(0, -52); ctx.lineTo(34, -24); ctx.fill(); ctx.fillStyle = '#4a3220'; ctx.fillRect(-6, -14, 12, 20); ctx.fillStyle = '#ffe9a8'; ctx.fillRect(-22, -18, 9, 9); ctx.fillRect(13, -18, 9, 9); break; }
+    case 'tower': { shadow(24, 8); ctx.fillStyle = '#8f8a82'; ctx.fillRect(-14, -70, 28, 74); ctx.fillStyle = '#6f6a63'; for (let i = 0; i < 6; i++) ctx.fillRect(-14, -66 + i * 12, 28, 2); ctx.fillStyle = '#a39d93'; ctx.fillRect(-20, -82, 40, 14); for (let i = 0; i < 4; i++) ctx.fillRect(-20 + i * 11, -90, 7, 8); ctx.fillStyle = found[o.id] ? '#7dff7a' : '#ffd166'; ctx.beginPath(); ctx.arc(0, -75, 3, 0, TAU); ctx.fill(); break; }
+    case 'chest': { shadow(14, 5); ctx.fillStyle = '#8a5a2b'; ctx.fillRect(-12, -12, 24, 16); ctx.fillStyle = '#a7712f'; ctx.fillRect(-12, -16, 24, 7); ctx.fillStyle = '#ffd166'; ctx.fillRect(-2, -10, 4, 5); break; }
+    case 'npc': { shadow(9, 4); ctx.fillStyle = `hsl(${o.hue},55%,45%)`; ctx.fillRect(-6, -18, 12, 18); ctx.fillStyle = '#f0c9a0'; ctx.beginPath(); ctx.arc(0, -23, 6, 0, TAU); ctx.fill(); if (!found['q' + o.vid] && !(P.quest && P.quest.vid === o.vid)) { ctx.fillStyle = '#ffea00'; ctx.font = 'bold 18px system-ui'; ctx.textAlign = 'center'; ctx.fillText('!', 0, -34 + Math.sin(G.time * 4) * 2); } break; }
+  }
+  ctx.restore();
+  if (OBJ[o.kind].yield && dmgMap[o.id] && o.maxhp > 1) { const w = 26, f = 1 - dmgMap[o.id] / o.maxhp; ctx.fillStyle = '#0008'; ctx.fillRect(x - w / 2, y - 38, w, 4); ctx.fillStyle = '#9ad06a'; ctx.fillRect(x - w / 2, y - 38, w * f, 4); }
+}
+function drawMob(m) {
+  const d = MOBS[m.type], x = m.x, y = m.y; ctx.save(); ctx.translate(x, y);
+  ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.ellipse(0, m.r * 0.6, m.r, m.r * 0.4, 0, 0, TAU); ctx.fill();
+  const col = m.flash > 0 ? '#fff' : d.col, bob = Math.sin(m.t * 8) * 1.5;
+  if (m.type === 'shade') { ctx.globalAlpha = 0.85; ctx.fillStyle = col; ctx.shadowColor = '#8a7bff'; ctx.shadowBlur = 14; ctx.beginPath(); ctx.arc(0, -8 + bob, 11, Math.PI, 0); ctx.lineTo(11, 6); for (let i = 0; i < 4; i++) ctx.lineTo(11 - (i + 0.5) * 5.5, 2 + (i % 2) * 5); ctx.lineTo(-11, 6); ctx.fill(); ctx.shadowBlur = 0; ctx.fillStyle = '#fff'; ctx.fillRect(-6, -10 + bob, 4, 4); ctx.fillRect(3, -10 + bob, 4, 4); ctx.globalAlpha = 1; }
+  else if (m.type === 'guardian') { ctx.fillStyle = col; ctx.shadowColor = '#ff2e63'; ctx.shadowBlur = 24; ctx.beginPath(); for (let i = 0; i < 10; i++) { const a = i * TAU / 10 + m.t, rr = i % 2 ? 30 : 44; ctx.lineTo(Math.cos(a) * rr, Math.sin(a) * rr - 10); } ctx.fill(); ctx.shadowBlur = 0; ctx.fillStyle = '#220'; ctx.beginPath(); ctx.arc(0, -10, 14, 0, TAU); ctx.fill(); ctx.fillStyle = '#ffea00'; ctx.beginPath(); ctx.arc(Math.cos(Math.atan2(P.y - m.y, P.x - m.x)) * 4, -10 + Math.sin(Math.atan2(P.y - m.y, P.x - m.x)) * 4, 6, 0, TAU); ctx.fill(); }
+  else {
+    ctx.fillStyle = col; const f = Math.atan2(m.vy || 0.01, m.vx || 0.01); const face = (m.type === 'deer' ? P.x < m.x : Math.cos(Math.atan2(P.y - m.y, P.x - m.x)) < 0) ? -1 : 1; ctx.scale(face, 1);
+    ctx.beginPath(); ctx.ellipse(0, -8 + bob, m.type === 'wolf' ? 14 : 13, 8, 0, 0, TAU); ctx.fill(); ctx.beginPath(); ctx.arc(12, -12 + bob, 6, 0, TAU); ctx.fill();
+    ctx.fillRect(-9, -3, 3, 8); ctx.fillRect(6, -3, 3, 8);
+    if (m.type === 'deer') { ctx.strokeStyle = '#5a3a1a'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(13, -17 + bob); ctx.lineTo(10, -25 + bob); ctx.moveTo(13, -17 + bob); ctx.lineTo(17, -25 + bob); ctx.stroke(); }
+    if (m.type === 'boar') { ctx.fillStyle = '#fff'; ctx.fillRect(15, -9 + bob, 4, 2); }
+    if (m.type === 'wolf') { ctx.fillStyle = col; ctx.beginPath(); ctx.moveTo(9, -17 + bob); ctx.lineTo(12, -23 + bob); ctx.lineTo(15, -17 + bob); ctx.fill(); ctx.fillStyle = '#f33'; ctx.fillRect(14, -14 + bob, 3, 2); }
+  }
+  ctx.restore();
+  if (m.hp < m.maxHp && !m.boss) { ctx.fillStyle = '#0008'; ctx.fillRect(x - 14, y - 28, 28, 4); ctx.fillStyle = '#e55'; ctx.fillRect(x - 14, y - 28, 28 * m.hp / m.maxHp, 4); }
+}
+function drawPlayer() {
+  const x = P.x, y = P.y, blink = P.hurtT > 0 && Math.floor(P.hurtT * 20) % 2 === 0; if (blink) return;
+  ctx.save(); ctx.translate(x, y);
+  ctx.fillStyle = 'rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.ellipse(0, 5, 10, 4, 0, 0, TAU); ctx.fill();
+  const legs = Math.sin(P.step) * 4;
+  if (tileAtPx(x, y) === DEEP && P.inv.raft) { ctx.fillStyle = '#8a5a2b'; ctx.fillRect(-16, -2, 32, 12); ctx.fillStyle = '#a7712f'; for (let i = 0; i < 4; i++) ctx.fillRect(-16 + i * 8, -2, 7, 12); }
+  ctx.fillStyle = '#3b5fa8'; ctx.fillRect(-5, -4 - 0, 4, 9 + legs * 0.3); ctx.fillRect(1, -4, 4, 9 - legs * 0.3);
+  ctx.fillStyle = P.inv.armor ? '#9aa4b2' : '#d9534f'; ctx.fillRect(-7, -17, 14, 15);
+  ctx.fillStyle = '#f0c9a0'; ctx.beginPath(); ctx.arc(0, -23, 7, 0, TAU); ctx.fill();
+  ctx.fillStyle = '#4a3220'; ctx.beginPath(); ctx.arc(0, -25, 7, Math.PI, 0); ctx.fill();
+  // weapon / tool
+  ctx.save(); ctx.translate(0, -10); const sw = P.swing > 0 ? (1 - P.swing / 0.18) * 2 - 1 : -0.6; ctx.rotate(P.face + sw * 1.1);
+  const wl = weaponRange() - 20;
+  if (P.inv.isword || P.inv.sword) { ctx.fillStyle = '#6b4a2b'; ctx.fillRect(6, -2, 8, 4); ctx.fillStyle = P.inv.isword ? '#dfe7ef' : '#b5b5bd'; ctx.fillRect(14, -2.5, wl - 6, 5); }
+  else { ctx.fillStyle = '#6b4a2b'; ctx.fillRect(6, -2, 20, 4); if (P.inv.axe) { ctx.fillStyle = '#9a9aa2'; ctx.fillRect(22, -7, 6, 14); } else if (P.inv.pick) { ctx.fillStyle = '#9a9aa2'; ctx.fillRect(22, -8, 4, 16); } }
+  ctx.restore(); ctx.restore();
+  if (P.swing > 0) { ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(x, y - 10, weaponRange() - 6, P.face - 0.9, P.face + 0.9); ctx.stroke(); }
+}
+
+let darkCv = null, dctx = null;
+function drawDarkness() {
+  const light = lightLevel(), a = (1 - light) * 0.86; if (a < 0.02 && !campfires.length) return;
+  if (!darkCv) { darkCv = document.createElement('canvas'); dctx = darkCv.getContext('2d'); }
+  if (darkCv.width !== W || darkCv.height !== H) { darkCv.width = W; darkCv.height = H; }
+  dctx.globalCompositeOperation = 'source-over'; dctx.clearRect(0, 0, W, H); dctx.fillStyle = `rgba(6,10,38,${a})`; dctx.fillRect(0, 0, W, H);
+  dctx.globalCompositeOperation = 'destination-out';
+  const hole = (wx, wy, r) => { const sx = (wx - cam.x) * S + W / 2, sy = (wy - cam.y) * S + H / 2, rr = r * S, g = dctx.createRadialGradient(sx, sy, rr * 0.15, sx, sy, rr); g.addColorStop(0, 'rgba(0,0,0,1)'); g.addColorStop(1, 'rgba(0,0,0,0)'); dctx.fillStyle = g; dctx.beginPath(); dctx.arc(sx, sy, rr, 0, TAU); dctx.fill(); };
+  hole(P.x, P.y, 190 + (1 - light) * 20);
+  for (const c of campfires) hole(c.x, c.y, 260 + Math.sin(G.time * 9) * 6);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.drawImage(darkCv, 0, 0, W, H);
+  // warm tint by fires
+  ctx.globalCompositeOperation = 'lighter';
+  for (const c of campfires) { const sx = (c.x - cam.x) * S + W / 2, sy = (c.y - cam.y) * S + H / 2, g = ctx.createRadialGradient(sx, sy, 0, sx, sy, 200 * S); g.addColorStop(0, 'rgba(255,150,40,0.22)'); g.addColorStop(1, 'rgba(255,150,40,0)'); ctx.fillStyle = g; ctx.fillRect(sx - 200 * S, sy - 200 * S, 400 * S, 400 * S); }
+  ctx.globalCompositeOperation = 'source-over';
+}
+
+function drawWorld() {
+  const sx = G.shake > 0.3 ? rand(-G.shake, G.shake) : 0, sy = G.shake > 0.3 ? rand(-G.shake, G.shake) : 0;
+  ctx.setTransform(DPR * S, 0, 0, DPR * S, 0, 0);
+  const ox = VW / 2 - cam.x + sx / S, oy = VH / 2 - cam.y + sy / S;
+  ctx.translate(ox, oy);
+  const x0 = cam.x - VW / 2, y0 = cam.y - VH / 2, x1 = cam.x + VW / 2, y1 = cam.y + VH / 2;
+  const c0x = Math.floor(x0 / CP), c1x = Math.floor(x1 / CP), c0y = Math.floor(y0 / CP), c1y = Math.floor(y1 / CP);
+  for (let cy = c0y; cy <= c1y; cy++) for (let cx = c0x; cx <= c1x; cx++) ctx.drawImage(getChunkCanvas(cx, cy), cx * CP, cy * CP);
+  // water shimmer
+  ctx.strokeStyle = 'rgba(255,255,255,0.10)'; ctx.lineWidth = 1.5;
+  for (let ty = Math.floor(y0 / T); ty <= y1 / T; ty++) for (let tx = Math.floor(x0 / T); tx <= x1 / T; tx++) {
+    if (hash2(tx, ty, 21) > 0.12) continue; const t = tileAt(tx, ty); if (t > SHALLOW) continue;
+    const px = tx * T + 6, py = ty * T + 16 + Math.sin(G.time * 1.5 + tx) * 3; ctx.beginPath(); ctx.moveTo(px, py); ctx.quadraticCurveTo(px + 8, py - 4, px + 16, py); ctx.stroke();
+  }
+  // campfire glow bases, lair ruins
+  for (const c of campfires) { ctx.fillStyle = '#4a3a2a'; ctx.beginPath(); ctx.arc(c.x, c.y, 11, 0, TAU); ctx.fill(); }
+  if (lair && lair.revealed && !bossDead) { ctx.strokeStyle = 'rgba(217,79,106,0.5)'; ctx.lineWidth = 4; ctx.beginPath(); ctx.arc(lair.x, lair.y, 120, 0, TAU); ctx.stroke(); ctx.beginPath(); ctx.arc(lair.x, lair.y, 80 + Math.sin(G.time * 2) * 6, 0, TAU); ctx.stroke(); }
+  // y-sorted entities
+  const list = [];
+  for (const o of objsNear(cam.x, cam.y, Math.max(VW, VH) / 2 + 80)) list.push({ y: o.y, f: () => drawObj(o) });
+  for (const c of campfires) list.push({ y: c.y, f: () => drawFire(c) });
+  for (const m of mobs) list.push({ y: m.y, f: () => drawMob(m) });
+  if (G.state !== 'dead') list.push({ y: P.y, f: drawPlayer });
+  list.sort((a, b) => a.y - b.y); for (const e of list) e.f();
+  for (const p of projectiles) { ctx.fillStyle = '#ff6b9d'; ctx.shadowColor = '#ff6b9d'; ctx.shadowBlur = 10; ctx.beginPath(); ctx.arc(p.x, p.y, 6, 0, TAU); ctx.fill(); ctx.shadowBlur = 0; }
+  for (const q of parts) { ctx.globalAlpha = clamp(q.t * 2, 0, 1); ctx.fillStyle = q.col; ctx.fillRect(q.x - q.r / 2, q.y - q.r / 2, q.r, q.r); } ctx.globalAlpha = 1;
+  // interact marker
+  const near = G.state === 'play' && !ui ? nearestInteractable() : null;
+  if (near) { ctx.textAlign = 'center'; ctx.font = 'bold 13px system-ui'; const label = near.kind === 'npc' ? `E · Talk to ${near.name}` : near.kind === 'chest' ? 'E · Open chest' : found[near.id] ? 'Tower (surveyed)' : 'E · Climb tower'; const w = ctx.measureText(label).width + 16; ctx.fillStyle = '#000a'; ctx.fillRect(near.x - w / 2, near.y - 78, w, 22); ctx.fillStyle = '#fff'; ctx.fillText(label, near.x, near.y - 62); }
+  for (const f of floaters) { ctx.globalAlpha = clamp(f.t * 2, 0, 1); ctx.font = `bold ${f.size}px system-ui`; ctx.textAlign = 'center'; ctx.fillStyle = '#000'; ctx.fillText(f.s, f.x + 1, f.y + 1); ctx.fillStyle = f.col; ctx.fillText(f.s, f.x, f.y); } ctx.globalAlpha = 1;
+  drawDarkness();
+}
+function drawFire(c) {
+  ctx.save(); ctx.translate(c.x, c.y); const fl = Math.sin(G.time * 12 + c.x) * 2;
+  ctx.fillStyle = '#6b4a2b'; ctx.fillRect(-10, -3, 20, 5); ctx.fillStyle = '#ff7a1a'; ctx.beginPath(); ctx.moveTo(-8, -3); ctx.quadraticCurveTo(-4, -22 + fl, 0, -26 + fl); ctx.quadraticCurveTo(5, -16, 8, -3); ctx.fill();
+  ctx.fillStyle = '#ffd34a'; ctx.beginPath(); ctx.moveTo(-4, -3); ctx.quadraticCurveTo(0, -16 + fl, 4, -3); ctx.fill(); ctx.restore();
+}
+
+// ---------- HUD & UI ----------
+function txt(s, x, y, size = 14, col = '#fff', align = 'left', shadow = true) { ctx.font = `bold ${size}px system-ui,sans-serif`; ctx.textAlign = align; if (shadow) { ctx.fillStyle = 'rgba(0,0,0,0.65)'; ctx.fillText(s, x + 1, y + 1); } ctx.fillStyle = col; ctx.fillText(s, x, y); }
+function panel(x, y, w, h, a = 0.78) { ctx.fillStyle = `rgba(10,14,28,${a})`; ctx.strokeStyle = 'rgba(255,255,255,0.18)'; ctx.lineWidth = 1.5; ctx.beginPath(); ctx.roundRect(x, y, w, h, 10); ctx.fill(); ctx.stroke(); }
+function bar(x, y, w, h, f, col, label) { ctx.fillStyle = '#0009'; ctx.beginPath(); ctx.roundRect(x, y, w, h, 5); ctx.fill(); ctx.fillStyle = col; ctx.beginPath(); ctx.roundRect(x, y, Math.max(0, w * clamp(f, 0, 1)), h, 5); ctx.fill(); txt(label, x + 8, y + h - 4, 12); }
+
+const mini = document.createElement('canvas'), mctx = mini.getContext('2d');
+const TMAPCOL = TCOL;
+function renderMap(g, size, block, scale, cx, cy, fog) {
+  const n = Math.floor(size / block), half = n / 2;
+  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
+    const tx = Math.floor(cx / T + (i - half) * scale), ty = Math.floor(cy / T + (j - half) * scale);
+    const ck = Math.floor(tx / CS) * 100003 + Math.floor(ty / CS);
+    if (!explored.has(ck)) { g.fillStyle = '#0a0e1a'; g.fillRect(i * block, j * block, block, block); continue; }
+    g.fillStyle = TMAPCOL[tileCompute(tx, ty)]; g.fillRect(i * block, j * block, block, block);
+  }
+}
+function drawMapMarkers(g, size, scale, cx, cy, ox, oy, big) {
+  const toS = (x, y) => [ox + size / 2 + (x - cx) / T / scale * (size / (Math.floor(size / (big ? 4 : 2)))) * 1, oy + size / 2 + (y - cy) / T / scale * (size / (Math.floor(size / (big ? 4 : 2)))) * 1];
+  const pt = (x, y, col, r) => { const [sx, sy] = toS(x, y); if (sx < ox || sy < oy || sx > ox + size || sy > oy + size) return; g.fillStyle = col; g.beginPath(); g.arc(sx, sy, r, 0, TAU); g.fill(); g.strokeStyle = '#000'; g.lineWidth = 1; g.stroke(); };
+  for (const k in knownV) pt(knownV[k].x, knownV[k].y, '#ffd166', big ? 5 : 3);
+  for (const k in found) pt(found[k].x, found[k].y, '#7dff7a', big ? 5 : 3);
+  for (const c of campfires) pt(c.x, c.y, '#ff7a1a', big ? 4 : 2);
+  if (lair && lair.revealed && !bossDead) pt(lair.x, lair.y, '#ff2e63', big ? 7 : 4);
+  pt(P.x, P.y, '#ffffff', big ? 5 : 3);
+}
+function drawHUD() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const pad = 14;
+  bar(pad, pad, 220, 20, P.hp / P.maxHp, '#e0455a', `HP ${Math.ceil(P.hp)}/${P.maxHp}`);
+  bar(pad, pad + 26, 220, 16, P.hunger / 100, '#e8a23a', `Food ${Math.ceil(P.hunger)}`);
+  // inventory
+  const items = [['wood', '#a97b4a', 'Wood'], ['stone', '#9a9aa2', 'Stone'], ['iron', '#e8a05a', 'Iron'], ['berries', '#e84a6f', 'Berries'], ['meat', '#d98a8a', 'Meat'], ['cooked', '#c67a2a', 'Cooked'], ['gold', '#ffd166', 'Gold']];
+  let ix = pad; const iy = H - 52;
+  for (const [k, col, nm] of items) { if (!P.inv[k] && k !== 'gold' && k !== 'wood' && k !== 'stone') continue; panel(ix, iy, 66, 38, 0.7); ctx.fillStyle = col; ctx.beginPath(); ctx.arc(ix + 14, iy + 19, 7, 0, TAU); ctx.fill(); txt(String(P.inv[k]), ix + 26, iy + 24, 16); txt(nm, ix + 33, iy + 12, 9, '#ffffffaa', 'center', false); ix += 72; }
+  const gear = [P.inv.axe && 'Axe', P.inv.pick && 'Pick', P.inv.isword ? 'Iron Sword' : P.inv.sword && 'Sword', P.inv.armor && 'Armor', P.inv.raft && 'Raft'].filter(Boolean).join(' · ');
+  if (gear) txt(gear, pad, iy - 8, 12, '#cfe3ff');
+  // clock
+  const light = lightLevel(), tod = (G.time / DAY + 0.2) % 1, hr = Math.floor(((tod - 0.25 + 1) % 1) * 24 + 12) % 24, mn = Math.floor((((tod - 0.25 + 1) % 1) * 24 * 60) % 60);
+  const night = light < 0.35;
+  // minimap
+  const MS = 140, mx = W - MS - pad, my = pad;
+  mapDirty -= 1 / 60; if (mapDirty <= 0) { mapDirty = 0.4; mini.width = mini.height = MS; renderMap(mctx, MS, 2, 1.6, P.x, P.y, true); }
+  ctx.save(); ctx.beginPath(); ctx.roundRect(mx, my, MS, MS, 10); ctx.clip(); ctx.drawImage(mini, mx, my); ctx.restore();
+  ctx.strokeStyle = 'rgba(255,255,255,0.35)'; ctx.lineWidth = 2; ctx.beginPath(); ctx.roundRect(mx, my, MS, MS, 10); ctx.stroke();
+  ctx.save(); ctx.beginPath(); ctx.roundRect(mx, my, MS, MS, 10); ctx.clip(); drawMapMarkers(ctx, MS, 1.6, P.x, P.y, mx, my, false); ctx.restore();
+  txt(`${TNAME[tileAtPx(P.x, P.y)]}`, mx + MS / 2, my + MS + 16, 12, '#fff', 'center');
+  txt(`Day ${dayNumber()}  ${String(hr).padStart(2, '0')}:${String(mn).padStart(2, '0')} ${night ? '☾' : '☀'}`, mx + MS / 2, my + MS + 34, 13, night ? '#9bb0ff' : '#ffe08a', 'center');
+  txt(`Discoveries: ${discovered}  ·  Towers ${Object.keys(found).length}  ·  Villages ${Object.keys(knownV).length}`, W - pad, my + MS + 52, 11, '#ffffffaa', 'right');
+  // quest tracker
+  if (P.quest) { const q = P.quest, pr = questProgress(q); panel(pad, pad + 52, 250, 52); txt('QUEST', pad + 10, pad + 70, 11, '#ffd166'); txt(q.txt.length > 40 ? q.txt.slice(0, 38) + '…' : q.txt, pad + 10, pad + 86, 12); txt(`${pr}/${q.n}  ·  ${q.gold}g`, pad + 10, pad + 100, 12, pr >= q.n ? '#7dff7a' : '#fff'); }
+  else if (!ui) txt('Visit a village (yellow ! person) for quests', pad, pad + 66, 11, '#ffffff77');
+  // boss bar
+  const boss = mobs.find(m => m.boss);
+  if (boss) { const bw = Math.min(520, W - 40); ctx.fillStyle = '#000a'; ctx.fillRect(W / 2 - bw / 2, H - 34, bw, 14); ctx.fillStyle = '#d94f6a'; ctx.fillRect(W / 2 - bw / 2, H - 34, bw * clamp(boss.hp / boss.maxHp, 0, 1), 14); txt('THE GUARDIAN', W / 2, H - 40, 13, '#ff8aa0', 'center'); }
+  // compass arrow to lair if revealed & far
+  if (lair && lair.revealed && !bossDead && !boss) { const dx = lair.x - P.x, dy = lair.y - P.y, d = Math.hypot(dx, dy), a = Math.atan2(dy, dx); if (d > 300) { const cx = W / 2 + Math.cos(a) * 120, cy = H / 2 + Math.sin(a) * 120; ctx.save(); ctx.translate(cx, cy); ctx.rotate(a); ctx.fillStyle = '#ff2e63'; ctx.beginPath(); ctx.moveTo(14, 0); ctx.lineTo(-8, -9); ctx.lineTo(-8, 9); ctx.fill(); ctx.restore(); txt(`${Math.round(d / 32)}m`, cx, cy + 24, 11, '#ff8aa0', 'center'); } }
+  // messages
+  logMsgs.forEach((m, i) => { ctx.globalAlpha = clamp(m.t, 0, 1); txt(m.s, W / 2, 40 + i * 20, 14, '#fff', 'center'); }); ctx.globalAlpha = 1;
+  if (P.hunger <= 0) txt('STARVING! Press F to eat', W / 2, H - 80, 18, '#ff6a6a', 'center');
+  else if (night && !campfires.some(c => Math.hypot(c.x - P.x, c.y - P.y) < 150)) { if (G.time % 1 < 2) txt('Night: shades & wolves roam. Craft a campfire (C).', W / 2, H - 80, 14, '#9bb0ff', 'center'); }
+  txt('WASD move · Shift sprint · Click attack/gather · E interact · F eat · C craft · M map', W / 2, H - 12, 11, '#ffffff66', 'center');
+  if (touch.id !== null) { ctx.strokeStyle = '#fff6'; ctx.lineWidth = 3; ctx.beginPath(); ctx.arc(touch.ox, touch.oy, 50, 0, TAU); ctx.stroke(); ctx.fillStyle = '#fff5'; ctx.beginPath(); ctx.arc(clamp(touch.x, touch.ox - 50, touch.ox + 50), clamp(touch.y, touch.oy - 50, touch.oy + 50), 22, 0, TAU); ctx.fill(); }
+  // low-hp vignette
+  if (P.hp < P.maxHp * 0.3) { const g = ctx.createRadialGradient(W / 2, H / 2, H * 0.3, W / 2, H / 2, H * 0.8); g.addColorStop(0, 'rgba(200,0,0,0)'); g.addColorStop(1, `rgba(200,0,0,${0.35 + Math.sin(G.time * 6) * 0.1})`); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H); }
+}
+function drawCraft() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const w = Math.min(520, W - 20), h = RECIPES.length * 52 + 56, x = W / 2 - w / 2, y = Math.max(10, H / 2 - h / 2);
+  panel(x, y, w, h, 0.92); txt('CRAFTING  (click or press 1-8 · C to close)', x + 16, y + 28, 15, '#ffd166');
+  craftRects = [];
+  RECIPES.forEach((r, i) => {
+    const ry = y + 44 + i * 52, ok = canCraft(r), owned = r.once && P.inv[r.id] > 0;
+    ctx.fillStyle = owned ? '#1c3a24' : ok ? '#1d3a63' : '#1a1e2b'; ctx.beginPath(); ctx.roundRect(x + 10, ry, w - 20, 46, 8); ctx.fill();
+    craftRects.push({ x: x + 10, y: ry, w: w - 20, h: 46, r });
+    txt(`${i + 1}. ${r.name}${owned ? '  ✔ owned' : ''}`, x + 20, ry + 18, 14, ok || owned ? '#fff' : '#ffffff77');
+    txt(r.desc, x + 20, ry + 36, 11, '#ffffff99', 'left', false);
+    const cost = Object.entries(r.cost).map(([k, v]) => `${v} ${k}`).join(', '); txt(cost, x + w - 20, ry + 18, 12, ok ? '#7dff7a' : '#ff9a9a', 'right');
+  });
+}
+function drawMapScreen() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const size = Math.min(620, W - 30, H - 70), block = 4, scale = 6, x = W / 2 - size / 2, y = H / 2 - size / 2 + 10;
+  mapDirty -= 1 / 60;
+  if (!drawMapScreen.c) drawMapScreen.c = document.createElement('canvas');
+  if (mapDirty <= 0 || drawMapScreen.size !== size) { mapDirty = 0.6; drawMapScreen.size = size; drawMapScreen.c.width = drawMapScreen.c.height = size; renderMap(drawMapScreen.c.getContext('2d'), size, block, scale, P.x, P.y, true); }
+  panel(x - 10, y - 40, size + 20, size + 52, 0.95); txt('WORLD MAP  (fog hides the unexplored — climb towers to reveal more)', x, y - 14, 13, '#ffd166');
+  ctx.drawImage(drawMapScreen.c, x, y);
+  drawMapMarkers(ctx, size, scale, P.x, P.y, x, y, true);
+  const ly = y + size + 8; txt('● you   ', x, ly + 4, 11, '#fff'); txt('● village', x + 70, ly + 4, 11, '#ffd166'); txt('● tower', x + 140, ly + 4, 11, '#7dff7a'); txt('● campfire', x + 205, ly + 4, 11, '#ff7a1a'); if (lair && lair.revealed) txt('● Guardian', x + 285, ly + 4, 11, '#ff2e63');
+}
+function drawDialog() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const w = Math.min(520, W - 20), lines = ui.lines, h = 90 + lines.length * 22 + ui.buttons.length * 42, x = W / 2 - w / 2, y = H / 2 - h / 2;
+  panel(x, y, w, h, 0.95); txt(ui.title, x + 18, y + 30, 18, '#ffd166');
+  lines.forEach((l, i) => txt(l, x + 18, y + 58 + i * 22, 14, '#fff', 'left', false));
+  ui.rects = [];
+  ui.buttons.forEach((b, i) => {
+    const by = y + 70 + lines.length * 22 + i * 42, hov = mouse.x >= x + 14 && mouse.x <= x + w - 14 && mouse.y >= by && mouse.y <= by + 34;
+    ctx.fillStyle = hov ? '#2a4a80' : '#1d3055'; ctx.beginPath(); ctx.roundRect(x + 14, by, w - 28, 34, 8); ctx.fill();
+    txt(`${i + 1}. ${b.label}`, x + 28, by + 22, 14); ui.rects.push({ x: x + 14, y: by, w: w - 28, h: 34, btn: b });
+  });
+}
+function drawTitle() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  const g = ctx.createLinearGradient(0, 0, 0, H); g.addColorStop(0, '#0d2b4a'); g.addColorStop(0.6, '#2d6a4f'); g.addColorStop(1, '#14301f'); ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  for (let i = 0; i < 40; i++) { const x = (i * 197 + G.time * 6) % (W + 60) - 30, y = H * 0.6 + hash2(i, 3, 5) * H * 0.4, s = 14 + hash2(i, 9, 5) * 22; ctx.fillStyle = `rgba(15,60,35,${0.5 + hash2(i, 2, 5) * 0.4})`; ctx.beginPath(); ctx.moveTo(x, y - s * 2.2); ctx.lineTo(x - s, y); ctx.lineTo(x + s, y); ctx.fill(); }
+  txt('WILDLANDS', W / 2, H / 2 - 90, Math.min(84, W / 7), '#fff', 'center'); txt('An endless world to explore, survive, and conquer.', W / 2, H / 2 - 50, 18, '#e8f6ff', 'center');
+  const lines = ['Gather · Craft · Hunt · Build campfires · Trade with villages', 'Climb towers to reveal the map · Find chests · Slay the Guardian'];
+  lines.forEach((l, i) => txt(l, W / 2, H / 2 - 5 + i * 24, 15, '#ffffffcc', 'center'));
+  const p = 0.6 + Math.sin(performance.now() / 300) * 0.4; ctx.globalAlpha = p;
+  txt(hasSave() ? 'ENTER — Continue saved world     N — New world' : 'PRESS ENTER OR CLICK TO BEGIN', W / 2, H / 2 + 80, 22, '#ffea00', 'center'); ctx.globalAlpha = 1;
+  txt('Controls: WASD move · Shift sprint · Mouse aim + click to attack/gather · E interact · F eat · C craft · M map', W / 2, H - 30, 13, '#ffffffaa', 'center');
+}
+function drawDead() {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0); ctx.fillStyle = 'rgba(40,0,0,0.65)'; ctx.fillRect(0, 0, W, H);
+  txt('YOU DIED', W / 2, H / 2 - 20, 56, '#ff5a5a', 'center'); txt('Half your gold was lost. Press Enter or click to respawn at your last campfire.', W / 2, H / 2 + 20, 16, '#fff', 'center');
+}
+
+// ---------- main loop ----------
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now; G.t2 = (G.t2 || 0) + dt;
+  if (G.state === 'title') { G.time += dt; drawTitle(); }
+  else {
+    if (G.state === 'play' && !ui) update(dt);
+    else if (G.state === 'play') { G.time += dt * 0; for (const m of logMsgs) m.t -= dt; }
+    if (G.state === 'dead') { for (const q of parts) { q.x += q.vx * dt; q.y += q.vy * dt; q.t -= dt; } parts = parts.filter(q => q.t > 0); }
+    drawWorld();
+    if (G.state !== 'dead') drawHUD();
+    if (showCraft) drawCraft(); if (showMap) drawMapScreen(); if (ui) drawDialog();
+    if (G.state === 'dead') drawDead();
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
