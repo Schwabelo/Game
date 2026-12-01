@@ -16,13 +16,18 @@ and a Guardian boss. Saves automatically.
 
 - WASD move · Shift sprint · mouse aim + click attack/gather · E interact · F eat · C craft · M map
 
-# Dirt Rich (farming)
+# Fruit Legion (farm defense)
 
-Open `farm.html` in a browser. Till, plant, water and harvest crops on a 28-day clock, and pay the rent every 7 days
-($250 / $700 / $1,600 / $4,200) or the bank takes the farm. Autosaves each morning.
+Open `farm.html` in a browser. A spinning farm wheel grows fruit soldiers to fight off waves of pests. Survive 15 waves.
 
-- WASD / arrows move · SPACE use tool / interact (hold to repeat) · 1-8 or Q/E switch tool · M mute · P pause (touch: on-screen pad)
-- Hoe clears weeds & rocks and tills soil. Water the crops or they won't grow; refill the can at the pond.
-- Chain harvests for a combo (up to +100%). Overnight, ripe crops can turn golden (5x). Crows eat ripe crops you leave out; scarecrows stop them.
-- Sell at the SELL box, buy seeds and upgrades at the stall. Rain waters everything; market booms and slumps change sell prices.
-- Upgrades: bigger can, running shoes, bigger bag, Wide Tools (3 tiles at once), sprinklers, scarecrows.
+- **The wheel:** sprinkler arms water your crops, harvester arms turn ripe fruit into soldiers, an optional planter arm replants for you.
+- **Click** a dirt circle to plant (1-6 picks the fruit) or to harvest a ripe fruit by hand; drag to paint. Click the battlefield to move the rally flag.
+- **Fruit:** Apple Knight, Banana Thrower (boomerangs, hits flyers), Blueberry Swarm, Cherry Bomber, Pineapple Guard (thorns), Watermelon Tank. Golden fruit = 3x stats.
+- **Pests:** aphids, crows (eat crops, only bananas/cherries hit them in flight), beetles, snails, and a Mole King boss every 5 waves.
+- **Shop (B):** faster wheel, extra arms, more plot rings, bigger army, veteran training, new fruit, fence, Juice Blast upgrades. Time slows while you shop.
+- Space = Juice Blast (then click) · N call next wave early for bonus gold · F 2x speed · P pause · M mute
+
+# Dirt Rich (the earlier farming game)
+
+Open `dirt-rich.html`. Till, plant, water and harvest on a 28-day clock and pay the rent every 7 days or the bank takes the farm.
+WASD move · SPACE use tool · 1-8 or Q/E switch tool.
