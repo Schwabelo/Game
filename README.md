@@ -1,6 +1,10 @@
+# Schwabelo Games
+
+`index.html` is the landing page that links every game. Each game is a single HTML file, no build step.
+
 # Neon Swarm
 
-A fast arena survivor game. Open `index.html` in any browser — no build step.
+A fast arena survivor game. Open `neon-swarm.html` in any browser.
 
 - **Move:** WASD / arrows (touch: drag left side)
 - **Dash:** Space / Shift / click (touch: tap right side) — invincible while dashing
