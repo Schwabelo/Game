@@ -127,7 +127,12 @@ function newRun() {
   RINGS.forEach((rg, ri) => { for (let i = 0; i < rg.n; i++) { const a = i / rg.n * TAU + ri * 0.35 - Math.PI / 2; G.plots.push({ x: C.x + Math.cos(a) * rg.r, y: C.y + Math.sin(a) * rg.r, ring: ri, ang: mod(a, TAU), fruit: null, prog: 0, wet: 0, ripe: false, gold: false, last: null, anim: 0 }); } });
   G.hp = S.farmHP(); if (typeof dctx !== 'undefined') dctx.clearRect(0, 0, W, H); FX.parts.length = 0; FX.ghosts.length = 0;
 }
-function arms() { const a = ['S', 'H', ...G.extra]; return a.map((role, i) => ({ role, ang: ARM_ANG[i] })); }
+// Arms are always spread evenly around the wheel; roles are interleaved so same-role arms sit as far apart as possible.
+function arms() {
+  const all = ['S', 'H', ...G.extra], by = { S: [], H: [], P: [] }; all.forEach(r => by[r].push(r));
+  const order = []; while (order.length < all.length) for (const r of ['S', 'H', 'P']) if (by[r].length) order.push(by[r].shift());
+  return order.map((role, i) => ({ role, ang: i * TAU / order.length }));
+}
 
 // ---------------------------------------------------------------- audio
 let AC = null, noiseBuf = null, lastHitSfx = 0;
