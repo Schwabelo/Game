@@ -89,7 +89,6 @@ const UPG = [
   { k: 'roots', sec: 'Wheel', name: () => 'Deep Roots', desc: 'Watered soil stays wet 3s longer', costs: [50, 100, 180] },
   { k: 'soil',  sec: 'Wheel', name: () => 'Super Soil', desc: 'Fruit grows 20% faster', costs: [60, 120, 220] },
   { k: 'ring',  sec: 'Plots', name: l => l === 0 ? 'Outer Ring (+10 plots)' : 'Grand Ring (+14 plots)', desc: 'More dirt, more fruit', costs: [60, 220] },
-  { k: 'cap',   sec: 'Army',  name: () => 'Bigger Barracks', desc: 'Army size +10', costs: [50, 120, 250] },
   { k: 'vet',   sec: 'Army',  name: () => 'Veteran Training', desc: 'Soldiers have +15% health', costs: [80, 150, 260, 400] },
   { k: 'sharp', sec: 'Army',  name: () => 'Sharp Seeds', desc: 'Soldiers deal +15% damage', costs: [80, 150, 260, 400] },
   ...FRUIT_KEYS.slice(1).map(f => ({ k: 'u_' + f, sec: 'Fruit', name: () => 'Unlock ' + FRUITS[f].name, desc: FRUITS[f].desc, costs: [FRUITS[f].unlock], fruit: f })),
@@ -114,7 +113,7 @@ try { best = +localStorage.getItem('fruitlegion_best') || 0; } catch (e) {}
 
 const S = {
   omega: () => 0.63 * (1 + 0.22 * G.U.speed), wet: () => 6 + 3 * G.U.roots, grow: () => 1 + 0.2 * G.U.soil,
-  cap: () => 30 + 10 * G.U.cap, hpM: () => 1 + 0.15 * G.U.vet, dmgM: () => 1 + 0.15 * G.U.sharp, farmHP: () => 200 + 75 * G.U.fence,
+  hpM: () => 1 + 0.15 * G.U.vet, dmgM: () => 1 + 0.15 * G.U.sharp, farmHP: () => 200 + 75 * G.U.fence,
   jDmg: () => 40 + 28 * G.U.juice, jR: () => 80 + 12 * G.U.juice, jCd: () => 24 - 3 * G.U.juice,
 };
 const unlocked = f => f === 'apple' || G.U['u_' + f] > 0;
@@ -127,11 +126,17 @@ function newRun() {
   RINGS.forEach((rg, ri) => { for (let i = 0; i < rg.n; i++) { const a = i / rg.n * TAU + ri * 0.35 - Math.PI / 2; G.plots.push({ x: C.x + Math.cos(a) * rg.r, y: C.y + Math.sin(a) * rg.r, ring: ri, ang: mod(a, TAU), fruit: null, prog: 0, wet: 0, ripe: false, gold: false, last: null, anim: 0 }); } });
   G.hp = S.farmHP(); if (typeof dctx !== 'undefined') dctx.clearRect(0, 0, W, H); FX.parts.length = 0; FX.ghosts.length = 0;
 }
-// Arms are always spread evenly around the wheel; roles are interleaved so same-role arms sit as far apart as possible.
+// Same-role arms are spaced evenly (2 sprinklers sit opposite each other, 3 harvesters 120 apart...), so extra arms really shorten the revisit time.
+// Each role's group is rotated to the offset that keeps it farthest from the arms already placed.
 function arms() {
-  const all = ['S', 'H', ...G.extra], by = { S: [], H: [], P: [] }; all.forEach(r => by[r].push(r));
-  const order = []; while (order.length < all.length) for (const r of ['S', 'H', 'P']) if (by[r].length) order.push(by[r].shift());
-  return order.map((role, i) => ({ role, ang: i * TAU / order.length }));
+  const cnt = { S: 1, H: 1, P: 0 }; for (const r of G.extra) cnt[r]++;
+  const placed = [], out = [], cd = (a, b) => { const d = Math.abs(mod(a - b + Math.PI, TAU) - Math.PI); return d; };
+  for (const role of ['S', 'H', 'P']) {
+    const k = cnt[role]; if (!k) continue; const step = TAU / k; let bo = 0, bs = -1;
+    if (placed.length) { for (let o = 0; o < step - 1e-6; o += Math.PI / 36) { let m = 9; for (let j = 0; j < k; j++) for (const q of placed) m = Math.min(m, cd(o + j * step, q)); if (m > bs + 1e-6) { bs = m; bo = o; } } }
+    for (let j = 0; j < k; j++) { const ang = bo + j * step; placed.push(ang); out.push({ role, ang }); }
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- audio
@@ -214,7 +219,6 @@ function plantAt(p, type, auto) {
 function harvestAt(p, manual) {
   if (!p.fruit || !p.ripe) return false;
   const d = FRUITS[p.fruit];
-  if (popUsed() + d.w * d.count > S.cap() + 0.001) { if (manual) toast('Army is full! Fruit waits on the vine', '#ff8f7a'); return false; }
   for (let i = 0; i < d.count; i++) spawnUnit(p.fruit, p.x + (rnd() - 0.5) * 14, p.y + (rnd() - 0.5) * 14, p.gold);
   burst(p.x, p.y, p.gold ? '#ffd23c' : d.col, p.gold ? 16 : 9, 60, -40, 0.6, 3.5); ring(p.x, p.y, 28, p.gold ? '#ffd23c' : '#fff'); sfx('spawn'); G.harv++;
   p.fruit = null; p.prog = 0; p.ripe = false; p.gold = false; return true;
@@ -291,7 +295,7 @@ function units(dt) {
         if (s.cd <= 0) {
           s.cd = d.rate; s.atk = 1;
           if (d.boom) { explode(s.x, s.y, d.aoe, d.dmg * dm, false); s.hp = 0; }
-          else if (d.ranged) { const a = Math.atan2(tgt.y - s.y, tgt.x - s.x); G.proj.push({ x: s.x, y: s.y, vx: Math.cos(a), vy: Math.sin(a), out: 1, d: 0, max: Math.min(d.range + 30, fd + 40), own: s, dmg: d.dmg * dm, hit: new Set(), ox: s.x, oy: s.y }); sfx('pop'); }
+          else if (d.ranged) { const a = Math.atan2(tgt.y - s.y, tgt.x - s.x); s.side = -(s.side || 1); G.proj.push({ x: s.x, y: s.y - s.r * 0.6, a: a + s.side * 0.55, side: s.side, tgt, out: 1, d: 0, rd: 0, max: Math.min(d.range * 1.6, fd * 1.45 + 50), own: s, dmg: d.dmg * dm, hit: new Set(), ox: s.x, oy: s.y, rot: 0, trail: [] }); sfx('pop'); }
           else if (d.aoe) { explode(tgt.x, tgt.y, d.aoe, d.dmg * dm, true); }
           else { dmgFoe(tgt, d.dmg * dm); burst(tgt.x, tgt.y, '#fff', 2, 30, -10, 0.2, 2); sfx('hit');}
         }
@@ -323,20 +327,33 @@ function units(dt) {
     }
     if (mx || my) { f.x += mx * sp * dt; f.y += my * sp * dt; }
   }
-  // soft separation
-  const all = G.units.concat(G.foes);
-  for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) {
-    const a = all[i], b = all[j]; if (a.hp <= 0 || b.hp <= 0 || (a.fly !== b.fly)) continue; const dx = b.x - a.x, dy = b.y - a.y, m = (a.r + b.r) * 0.85; if (Math.abs(dx) > m || Math.abs(dy) > m) continue;
-    const l = Math.hypot(dx, dy) || 0.01; if (l < m) { const p = (m - l) * 0.5 * Math.min(1, dt * 12); const nx = dx / l, ny = dy / l; a.x -= nx * p; a.y -= ny * p; b.x += nx * p; b.y += ny * p; }
+  // soft separation (spatial grid so huge armies stay cheap)
+  const all = G.units.concat(G.foes), CS = 34, grid = new Map();
+  for (let i = 0; i < all.length; i++) { const e = all[i], k = Math.floor(e.x / CS) * 1024 + Math.floor(e.y / CS); const c = grid.get(k); if (c) c.push(i); else grid.set(k, [i]); }
+  for (let i = 0; i < all.length; i++) {
+    const a = all[i]; if (a.hp <= 0) continue; const cx = Math.floor(a.x / CS), cy = Math.floor(a.y / CS);
+    for (let gx = cx - 1; gx <= cx + 1; gx++) for (let gy = cy - 1; gy <= cy + 1; gy++) { const c = grid.get(gx * 1024 + gy); if (!c) continue;
+      for (const j of c) { if (j <= i) continue; const b = all[j]; if (b.hp <= 0 || a.fly !== b.fly) continue; const dx = b.x - a.x, dy = b.y - a.y, m = (a.r + b.r) * 0.85; if (Math.abs(dx) > m || Math.abs(dy) > m) continue;
+        const l = Math.hypot(dx, dy) || 0.01; if (l < m) { const p = (m - l) * 0.5 * Math.min(1, dt * 12); const nx = dx / l, ny = dy / l; a.x -= nx * p; a.y -= ny * p; b.x += nx * p; b.y += ny * p; } } }
   }
   for (const s of G.units) { s.x = clamp(s.x, 10, W - 10); s.y = clamp(s.y, TOP + 50, H - BOT - 46); } for (const f of G.foes) f.y = clamp(f.y, TOP + 50, H - BOT - 46);
   // boomerangs
+  const wrapA = x => mod(x + Math.PI, TAU) - Math.PI;
   for (const p of G.proj) {
-    const sp = 280 * dt;
-    if (p.out) { p.x += p.vx * sp; p.y += p.vy * sp; p.d += sp; if (p.d >= p.max) { p.out = 0; p.hit.clear(); } }
-    else { if (p.own.hp > 0) { p.ox = p.own.x; p.oy = p.own.y; } const dx = p.ox - p.x, dy = p.oy - p.y, l = Math.hypot(dx, dy); if (l < 12) { p.dead = 1; continue; } p.x += dx / l * sp; p.y += dy / l * sp; }
-    p.rot = (p.rot || 0) + dt * 18;
-    for (const f of G.foes) if (f.hp > 0 && !p.hit.has(f) && Math.hypot(f.x - p.x, f.y - p.y) < f.r + 7) { p.hit.add(f); dmgFoe(f, p.dmg); sfx('hit'); burst(f.x, f.y, '#fff3a0', 3, 30, -10, 0.25, 2); }
+    if (p.own.hp > 0) { p.ox = p.own.x; p.oy = p.own.y - p.own.r * 0.6; }
+    let t = null;
+    if (p.out) {
+      t = p.tgt && p.tgt.hp > 0 && !(p.tgt.fly && !p.tgt.landed && !FRUITS[p.own.type].air) ? p.tgt : null;
+      if (!t) { let bd = 170; for (const f of G.foes) if (f.hp > 0) { const dd = Math.hypot(f.x - p.x, f.y - p.y); if (dd < bd) { bd = dd; t = f; } } p.tgt = t; }
+      const k = Math.min(1, p.d / p.max), sp = 330 * (1 - 0.55 * k * k) * dt;
+      if (t) p.a += clamp(wrapA(Math.atan2(t.y - p.y, t.x - p.x) - p.a), -4.6 * dt, 4.6 * dt); else p.a += p.side * -1.2 * dt;
+      p.x += Math.cos(p.a) * sp; p.y += Math.sin(p.a) * sp; p.d += sp; if (p.d >= p.max) { p.out = 0; p.hit.clear(); }
+    } else {
+      const dx = p.ox - p.x, dy = p.oy - p.y, l = Math.hypot(dx, dy); if (l < 14) { p.dead = 1; continue; }
+      p.a += clamp(wrapA(Math.atan2(dy, dx) - p.a), -5.5 * dt, 5.5 * dt); p.rd += 1; const sp = Math.min(340, 150 + p.rd * 6) * dt; p.x += Math.cos(p.a) * sp; p.y += Math.sin(p.a) * sp;
+    }
+    p.rot += dt * 20; p.trail.push([p.x, p.y]); if (p.trail.length > 9) p.trail.shift();
+    for (const f of G.foes) if (f.hp > 0 && !p.hit.has(f) && Math.hypot(f.x - p.x, f.y - p.y) < f.r + 10) { p.hit.add(f); dmgFoe(f, p.dmg); sfx('hit'); burst(f.x, f.y, '#fff3a0', 3, 30, -10, 0.25, 2); sparkle(f.x, f.y - f.r, '#fff3a0'); }
   }
   G.proj = G.proj.filter(p => !p.dead);
   // deaths
@@ -470,6 +487,7 @@ function sprite(key, w, h, fn) {
   if (SPR[key]) return SPR[key]; const ss = 3, c = document.createElement('canvas'); c.width = w * ss; c.height = h * ss;
   const g = c.getContext('2d'), prev = ctx; g.scale(ss, ss); g.translate(w / 2, h / 2); ctx = g; try { fn(); } finally { ctx = prev; } return SPR[key] = { c, w, h };
 }
+function mipOf(sp, flip) { const key = flip ? 'mf' : 'm'; if (sp[key]) return sp[key]; const c = document.createElement('canvas'); c.width = sp.w; c.height = sp.h; const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; if (flip) { g.translate(sp.w, 0); g.scale(-1, 1); } g.drawImage(sp.c, 0, 0, sp.w, sp.h); return sp[key] = c; }
 function flashOf(sp) { if (sp.f) return sp.f; const c = document.createElement('canvas'); c.width = sp.c.width; c.height = sp.c.height; const g = c.getContext('2d'); g.drawImage(sp.c, 0, 0); g.globalCompositeOperation = 'source-atop'; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); return sp.f = c; }
 function blit(sp, x, y, sx = 1, sy = sx, rot = 0, alpha = 1) { ctx.save(); ctx.translate(x, y); if (rot) ctx.rotate(rot); ctx.scale(sx, sy); if (alpha !== 1) ctx.globalAlpha = alpha; ctx.drawImage(sp.c, -sp.w / 2, -sp.h / 2, sp.w, sp.h); ctx.restore(); }
 const shadowSpr = () => sprite('shadow', 64, 32, () => { ctx.fillStyle = RG(0, 0, 1, 0, 0, 30, [[0, 'rgba(0,0,0,.6)'], [1, 'rgba(0,0,0,0)']]); ctx.save(); ctx.scale(1, 0.45); ctx.beginPath(); ctx.arc(0, 0, 30, 0, TAU); ctx.fill(); ctx.restore(); });
@@ -652,7 +670,7 @@ const easeBack = t => { const c1 = 1.70158, c3 = c1 + 1; return 1 + c3 * Math.po
 function drawUnit(s, tt) {
   const sp = fruitSprite(s.type, s.gold), R = 24, g = GAIT[s.type], ph = tt * g.f + s.seed * 3, mv = s.mv, ty = s.type;
   const age = tt - (s.t0 === undefined ? -9 : s.t0), pk = Math.min(1, age / 0.5), pop = pk < 1 ? Math.max(0.05, easeBack(pk)) : 1, popY = pk < 1 ? -Math.sin(Math.min(1, pk * 1.25) * Math.PI) * 16 : 0;
-  const sc = s.r * 1.45 / 24 * pop, p = 1 - s.atk, atk = s.atk > 0, at = atk ? Math.sin(p * Math.PI) : 0;
+  const lod = G.units.length > 90, sc = s.r * 1.45 / 24 * pop, p = 1 - s.atk, atk = s.atk > 0, at = atk ? Math.sin(p * Math.PI) : 0;
   let yo = (mv ? -Math.abs(Math.sin(ph)) * g.b : Math.sin(tt * 2.6 + s.seed) * 0.8) + popY, xo = at * s.face * (ty === 'apple' ? 8 : ty === 'pineapple' ? 7 : 4);
   let rot = (mv ? Math.sin(ph) * g.r + 0.05 : Math.sin(tt * 1.7 + s.seed) * 0.015) + Math.sin(tt * 70 + s.seed) * 0.12 * s.flash;
   let sy = mv ? 1 + Math.sin(ph * 2) * 0.045 : 1 + Math.sin(tt * 2.6 + s.seed) * 0.022, sx = 1 / sy;
@@ -664,15 +682,21 @@ function drawUnit(s, tt) {
     else if (ty !== 'apple') { rot -= at * 0.16; }
   } else s.slam = 0;
   if (mv && g.stomp) { const st = Math.floor(ph / Math.PI); if (st !== s.step) { s.step = st; dust(s.x - 5, s.y + s.r * 1.2); dust(s.x + 5, s.y + s.r * 1.2); } }
+  if (lod) { // big armies: cheap path (pre-shrunk sprite, no transforms)
+    const w = sp.w * sc, h = sp.h * sc, sh = shadowSpr(); ctx.globalAlpha = 0.5; ctx.drawImage(sh.c, s.x - sh.w * sc * 0.6, s.y + s.r * 1.25 - sh.h * sc * 0.5, sh.w * sc * 1.2, sh.h * sc * 1.15); ctx.globalAlpha = 1;
+    ctx.drawImage(mipOf(sp, s.face < 0), s.x + xo - w / 2, s.y + yo - h / 2, w, h);
+    if (s.flash > 0.2) { ctx.globalAlpha = s.flash * 0.6; ctx.drawImage(flashOf(sp), s.x + xo - w / 2, s.y + yo - h / 2, w, h); ctx.globalAlpha = 1; }
+    if (s.hp < s.max) hpBar(s.x, s.y - s.r * 1.45 - 12, Math.max(20, s.r * 1.9), Math.max(0, s.hp / s.max)); return;
+  }
   blit(shadowSpr(), s.x, s.y + s.r * 1.25, sc * 1.25 * (1 + yo * 0.012), sc * 1.15, 0, 0.62 * (pop >= 1 ? 1 : pop));
-  if (s.gold) { ctx.save(); ctx.translate(s.x, s.y + s.r * 1.2); ctx.scale(1, 0.38); glowAt(0, 0, s.r * 2.3, 'rgba(255,200,40,.5)', 0.8 + Math.sin(tt * 4 + s.seed) * 0.2); ctx.restore(); glowAt(s.x, s.y, s.r * 2.1, 'rgba(255,205,60,.22)', 0.8 + Math.sin(tt * 5 + s.seed) * 0.2); }
+  if (s.gold && !lod) { ctx.save(); ctx.translate(s.x, s.y + s.r * 1.2); ctx.scale(1, 0.38); glowAt(0, 0, s.r * 2.3, 'rgba(255,200,40,.5)', 0.8 + Math.sin(tt * 4 + s.seed) * 0.2); ctx.restore(); glowAt(s.x, s.y, s.r * 2.1, 'rgba(255,205,60,.22)', 0.8 + Math.sin(tt * 5 + s.seed) * 0.2); }
   ctx.save(); ctx.translate(s.x + xo, s.y + yo); ctx.rotate(rot * s.face); ctx.scale(s.face * sc * sx, sc * sy);
   const fy = R * FOOT[ty], hx = R * HANDX[ty];
-  for (const i of [-1, 1]) { const q = ph + (i > 0 ? Math.PI : 0), px = i * R * 0.36 + (mv ? Math.sin(q) * R * 0.3 : 0), lift = mv ? Math.max(0, Math.cos(q)) * R * 0.24 : 0; boot(px, fy - lift, R * 0.3, R * 0.17); }
-  glove(-hx, R * 0.3 + (mv ? Math.sin(ph + Math.PI) * 3 : 0), R * 0.15);
-  ctx.drawImage(sp.c, -sp.w / 2, -sp.h / 2, sp.w, sp.h);
+  if (!lod) { for (const i of [-1, 1]) { const q = ph + (i > 0 ? Math.PI : 0), px = i * R * 0.36 + (mv ? Math.sin(q) * R * 0.3 : 0), lift = mv ? Math.max(0, Math.cos(q)) * R * 0.24 : 0; boot(px, fy - lift, R * 0.3, R * 0.17); }
+  glove(-hx, R * 0.3 + (mv ? Math.sin(ph + Math.PI) * 3 : 0), R * 0.15); }
+  ctx.drawImage(s.r * 1.45 / 24 * 128 < 100 ? mipOf(sp) : sp.c, -sp.w / 2, -sp.h / 2, sp.w, sp.h);
   if (s.flash > 0) { ctx.globalAlpha = s.flash * 0.75; ctx.drawImage(flashOf(sp), -sp.w / 2, -sp.h / 2, sp.w, sp.h); ctx.globalAlpha = 1; }
-  if (s.gold) { const k = ((tt * 0.5 + s.seed * 0.37) % 2.4) / 1.1; if (k < 1) shine(sp, k); }
+  if (s.gold && !lod) { const k = ((tt * 0.5 + s.seed * 0.37) % 2.4) / 1.1; if (k < 1) shine(sp, k); }
   if (ty === 'apple') {
     let ang = -1.2; if (atk) { if (p < 0.25) ang = -1.2 - (p / 0.25) * 0.75; else if (p < 0.6) ang = -1.95 + Math.pow((p - 0.25) / 0.35, 0.7) * 3.1; else ang = 1.15 + (-1.2 - 1.15) * ((p - 0.6) / 0.4); }
     ctx.save(); ctx.translate(hx * 0.9, R * 0.36);
@@ -682,7 +706,7 @@ function drawUnit(s, tt) {
     ctx.restore();
   }
   if (ty === 'cherry') { const fl = 0.6 + Math.sin(tt * 40 + s.seed) * 0.4; glowAt(2, -R * 1.72, 10, fl > 0.66 ? 'rgba(255,230,60,.95)' : 'rgba(255,170,40,.95)', fl); circ(2, -R * 1.72, 2.6, '#fff3b0'); if (rnd() < 0.25) sparkle(s.x + 2 * sc, s.y - R * 1.72 * sc, '#ffd060'); }
-  glove(hx * 0.9 + at * 6, R * 0.36 + (mv ? Math.sin(ph) * 3 : 0) - (ty !== 'apple' ? at * 9 : 0), R * 0.16);
+  if (!lod) glove(hx * 0.9 + at * 6, R * 0.36 + (mv ? Math.sin(ph) * 3 : 0) - (ty !== 'apple' ? at * 9 : 0), R * 0.16);
   ctx.restore();
   if (s.hp < s.max) hpBar(s.x, s.y - s.r * 1.45 - 12, Math.max(20, s.r * 1.9), Math.max(0, s.hp / s.max));
 }
@@ -779,12 +803,11 @@ function drawPlot(p, tt) {
   if (!p.fruit) return;
   const d = FRUITS[p.fruit], sw = Math.sin(tt * 2.2 + p.x * 0.3) * 0.12;
   if (p.ripe) {
-    const b = Math.sin(tt * 5 + p.x) * 1.6, full = popUsed() + d.w * d.count > S.cap() + 0.001;
+    const b = Math.sin(tt * 5 + p.x) * 1.6;
     glowAt(p.x, p.y, 26, p.gold ? 'rgba(255,215,60,.7)' : 'rgba(255,255,255,.4)', 0.8 + Math.sin(tt * 6) * 0.2);
     ctx.strokeStyle = `rgba(255,255,255,${0.45 + Math.sin(tt * 6) * 0.25})`; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(p.x, p.y, 24, 0, TAU); ctx.stroke();
     drawFruitIcon(p.fruit, p.x, p.y - 4 + b, (d.w >= 4 ? 11.5 : d.w >= 2 ? 12 : 13) * pop, p.gold);
     if (Math.random() < 0.05) sparkle(p.x + (rnd() - 0.5) * 10, p.y - 10, p.gold ? '#fff2a0' : '#ffffff');
-    if (full) txt('FULL', p.x, p.y - 26, 11, '#ff9a8a', 'center');
   } else {
     const st = p.prog < 0.34 ? 0 : p.prog < 0.67 ? 1 : 2, gc1 = '#8ee86e', gc2 = '#2f9a3a';
     ctx.save(); ctx.translate(p.x, p.y + 6); ctx.rotate(sw);
@@ -836,7 +859,15 @@ function drawMarkers(tt) {
   ctx.fillStyle = LG(rx, 0, rx + 22, 0, [[0, '#4da6ff'], [1, '#1f6fd0']]); ctx.beginPath(); ctx.moveTo(rx, ry - 25); for (let i = 0; i <= 8; i++) ctx.lineTo(rx + i * 2.8, ry - 25 + 6 + Math.sin(tt * 6 + i * 0.7) * 2.2 * (i / 8)); for (let i = 8; i >= 0; i--) ctx.lineTo(rx + i * 2.8, ry - 13 + Math.sin(tt * 6 + i * 0.7) * 2.2 * (i / 8)); ctx.closePath(); ctx.fill(); ctx.strokeStyle = '#123e7a'; ctx.lineWidth = 1.4; ctx.stroke();
   if (G.armed && state === 'play') { const r = S.jR(); glowAt(UI.mx, UI.my, r * 1.1, 'rgba(255,160,40,.35)', 1); ctx.strokeStyle = 'rgba(255,190,80,.95)'; ctx.lineWidth = 3; ctx.setLineDash([9, 7]); ctx.lineDashOffset = -tt * 30; ctx.beginPath(); ctx.arc(UI.mx, UI.my, r, 0, TAU); ctx.stroke(); ctx.setLineDash([]); ctx.beginPath(); ctx.moveTo(UI.mx - 10, UI.my); ctx.lineTo(UI.mx + 10, UI.my); ctx.moveTo(UI.mx, UI.my - 10); ctx.lineTo(UI.mx, UI.my + 10); ctx.stroke(); }
 }
-function drawProj(p, tt) { glowAt(p.x, p.y, 14, 'rgba(255,230,90,.55)', 0.8); ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot || 0); ctx.fillStyle = LG(0, -8, 0, 8, [[0, '#fff59d'], [1, '#f0a010']]); ctx.beginPath(); ctx.moveTo(-9, -6); ctx.quadraticCurveTo(0, 10, 9, -3); ctx.quadraticCurveTo(0, 2, -9, -6); ctx.fill(); ctx.strokeStyle = '#7a4a05'; ctx.lineWidth = 1.6; ctx.stroke(); ctx.restore(); }
+function drawProj(p, tt) {
+  if (p.trail && p.trail.length > 1) { ctx.save(); ctx.lineCap = 'round'; for (let i = 1; i < p.trail.length; i++) { const k = i / p.trail.length; ctx.strokeStyle = `rgba(255,236,120,${k * 0.55})`; ctx.lineWidth = 1 + k * 5; ctx.beginPath(); ctx.moveTo(p.trail[i - 1][0], p.trail[i - 1][1]); ctx.lineTo(p.trail[i][0], p.trail[i][1]); ctx.stroke(); } ctx.restore(); }
+  glowAt(p.x, p.y, 15, 'rgba(255,230,90,.5)', 0.8);
+  ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot || 0);
+  const path = () => { ctx.beginPath(); ctx.moveTo(-11, -4); ctx.quadraticCurveTo(-2, 8, 11, -4); ctx.quadraticCurveTo(13, -7, 10, -7); ctx.quadraticCurveTo(0, 0, -10, -7); ctx.quadraticCurveTo(-13, -7, -11, -4); ctx.closePath(); };
+  path(); ctx.fillStyle = LG(0, -8, 0, 8, [[0, '#fffbb8'], [0.5, '#fad62a'], [1, '#c98410']]); ctx.fill(); ctx.lineWidth = 1.8; ctx.strokeStyle = '#6a3f04'; ctx.lineJoin = 'round'; ctx.stroke();
+  ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.lineWidth = 1.2; ctx.beginPath(); ctx.moveTo(-8, -3); ctx.quadraticCurveTo(-2, 4, 6, -2); ctx.stroke(); circ(-10.5, -5.5, 1.6, '#4a3010'); circ(10.5, -5.5, 1.6, '#4a3010');
+  ctx.restore();
+}
 
 // ---------------------------------------------------------------- ambient life
 const FLIES = Array.from({ length: 5 }, (_, i) => ({ x: 300 + i * 150, y: 120 + (i % 3) * 140, ph: i * 2.1, col: ['#ff9ec7', '#ffe36e', '#b9a3ff', '#8fe0ff', '#ffb36b'][i] }));
@@ -874,7 +905,6 @@ function hintText() {
   if (G.armed) return 'Click the battlefield to unleash Juice Blast!';
   const cheapest = UPG.filter(u => G.U[u.k] < u.costs.length).map(u => u.costs[G.U[u.k]]).sort((a, b) => a - b)[0];
   if (cheapest !== undefined && G.gold >= cheapest + 10 && !G.q.length) return 'You can afford an upgrade! Press B';
-  if (ripeN > 2 && popUsed() > S.cap() - 2) return 'Army is full. Buy Bigger Barracks (B)';
   return 'Click the field to move your rally flag · Space = Juice Blast';
 }
 function drawHUD(tt) {
@@ -886,7 +916,7 @@ function drawHUD(tt) {
   if (G.wave >= LAST_WAVE && !G.endless) txt(G.foes.length || G.q.length ? 'Final wave! Defeat them all!' : 'Victory!', 520, 23, 17, '#ffb0a0', 'center');
   else { txt(G.wave === 0 ? `First wave in ${tl}s` : `Next wave in ${tl}s`, 470, 23, 15, tl <= 5 ? '#ff9a7a' : '#ecd9b4', 'center'); btn('call', 548, 7, 168, 30, callWave, `Call now (+${Math.round(G.timer * 0.8)}g) [N]`, { sz: 12, dis: !canCall, col: '#4aa85a', col2: '#2a7a3a' }); }
   const hf = Math.max(0, G.hp / S.farmHP()); bar(738, 9, 196, 26, hf, hf > 0.5 ? '#7be25f' : hf > 0.25 ? '#ffd24a' : '#ff6a5a', hf > 0.5 ? '#2f9a22' : hf > 0.25 ? '#c98410' : '#b8261a', `FARM ${Math.ceil(G.hp)}/${S.farmHP()}`);
-  txt(`ARMY ${Math.ceil(popUsed())}/${S.cap()}`, W - 14, 23, 15, popUsed() >= S.cap() ? '#ff9a7a' : '#ecd9b4', 'right');
+  txt(`ARMY ${G.units.length}`, W - 14, 23, 15, '#ecd9b4', 'right');
   const by = H - BOT; wood(0, by, W, BOT, true); ctx.fillStyle = '#2a1608'; ctx.fillRect(0, by, W, 3); ctx.fillStyle = 'rgba(255,200,120,.25)'; ctx.fillRect(0, by + 3, W, 1);
   FRUIT_KEYS.forEach((k, i) => {
     const x = 10 + i * 66, y = by + 7, d = FRUITS[k], sel = G.sel === k, lock = !unlocked(k); UI.btns.push({ x, y, w: 62, h: 44, fn: () => { if (lock) { openShop(); } else { G.sel = k; sfx('plant'); } } });
@@ -928,7 +958,9 @@ function render() {
   ctx.drawImage(BG, 0, 0, W, H); ctx.drawImage(decCv, 0, 0, W, H);
   drawAmbientGround(tt); drawWheelDyn(tt); for (const p of G.plots) drawPlot(p, tt); drawArms(tt); drawMarkers(tt);
   const ents = []; for (const s of G.units) ents.push(s); for (const f of G.foes) if (!f.fly) ents.push(f); ents.sort((a, b) => a.y - b.y);
+  if (G.units.length > 90) ctx.imageSmoothingQuality = 'low';
   for (const e of ents) { if (e.type) drawUnit(e, tt); else drawFoe(e, tt); }
+  ctx.imageSmoothingQuality = 'high';
   for (const p of G.proj) drawProj(p, tt);
   for (const f of G.foes) if (f.fly) drawFoe(f, tt);
   for (const g of FX.ghosts) drawGhost(g);

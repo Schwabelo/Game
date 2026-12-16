@@ -28,7 +28,7 @@ Open `farm.html` in a browser. A spinning farm wheel grows fruit soldiers to fig
 - **Click** a dirt circle to plant (1-6 picks the fruit) or to harvest a ripe fruit by hand; drag to paint. Click the battlefield to move the rally flag.
 - **Fruit:** Apple Knight, Banana Thrower (boomerangs, hits flyers), Blueberry Swarm, Cherry Bomber, Pineapple Guard (thorns), Watermelon Tank. Golden fruit = 3x stats.
 - **Pests:** aphids, crows (eat crops, only bananas/cherries hit them in flight), beetles, snails, and a Mole King boss every 5 waves.
-- **Shop (B):** faster wheel, extra arms, more plot rings, bigger army, veteran training, new fruit, fence, Juice Blast upgrades. Time slows while you shop.
+- **Shop (B):** faster wheel, extra arms, more plot rings, veteran training, new fruit, fence, Juice Blast upgrades. Time slows while you shop.
 - Space = Juice Blast (then click) · N call next wave early for bonus gold · F 2x speed · P pause · M mute
 
 # Dirt Rich (the earlier farming game)
