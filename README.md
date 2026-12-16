@@ -30,6 +30,8 @@ Open `farm.html` in a browser. A spinning farm wheel grows fruit soldiers to fig
 - **Pests:** aphids, crows (eat crops, only bananas/cherries hit them in flight), beetles, snails, and a Mole King boss every 5 waves.
 - **Shop (B):** faster wheel, extra arms, more plot rings, veteran training, new fruit, fence, Juice Blast upgrades. Time slows while you shop.
 - Space = Juice Blast (then click) · N call next wave early for bonus gold · F 2x speed · P pause · M mute
+- **Planter mix (V):** once you own the planter arm, set per-fruit sliders for what it sows.
+- **Online duel (D on the title screen):** peer-to-peer via PeerJS. You get a permanent code (kept in your browser's storage); share it, add friends' codes, and challenge them. Each player defends their own farm and spends gold to send extra pests at the other (Q/W/E/R, unlocks at wave 2); first farm to fall loses. Loads PeerJS from unpkg on demand (solo play never touches the network). To use your own broker for testing, add `?peerhost=HOST&peerport=9000` to the URL.
 
 # Dirt Rich (the earlier farming game)
 
