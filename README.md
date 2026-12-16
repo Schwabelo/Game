@@ -25,10 +25,10 @@ and a Guardian boss. Saves automatically.
 Open `farm.html` in a browser. A spinning farm wheel grows fruit soldiers to fight off waves of pests. Survive 15 waves.
 
 - **The wheel:** sprinkler arms water your crops, harvester arms turn ripe fruit into soldiers, an optional planter arm replants for you.
-- **Click** a dirt circle to plant (1-6 picks the fruit) or to harvest a ripe fruit by hand; drag to paint. Click the battlefield to move the rally flag.
-- **Fruit:** Apple Knight, Banana Thrower (boomerangs, hits flyers), Blueberry Swarm, Cherry Bomber, Pineapple Guard (thorns), Watermelon Tank. Golden fruit = 3x stats.
+- **Click** a dirt circle to plant (number keys 1-9, 0 and - pick the fruit) or to harvest a ripe fruit by hand; drag to paint. Click the battlefield to move the rally flag.
+- **Fruit:** Apple Knight, Banana Thrower (boomerangs, hits flyers), Blueberry Swarm, Cherry Bomber, Pineapple Guard (thorns), Watermelon Tank, Lemon Zester (slows pests), Grape Slinger (bolts, hits flyers), Strawberry Medic (heals nearby soldiers), Chili Pepper (burns pests), Coconut Cannon (lobbed area blasts). Golden fruit = 3x stats. Hover a hotbar slot for its stats.
 - **Harvester blades** slice crows that land on the wheel, so flyers aren't unbeatable before you own bananas.
-- **Pests:** aphids, crows (eat crops, only bananas/cherries hit them in flight), beetles, snails, and a Mole King boss every 5 waves.
+- **Pests:** aphids, crows (eat crops, only bananas/cherries/grapes hit them in flight), beetles, snails, locusts (fast swarms), armored pillbugs, wasps (kamikaze flyers), grubs (split into aphids), mantises, and a Mole King boss every 5 waves.
 - **Shop (B):** faster wheel, extra arms, more plot rings, veteran training, new fruit, fence, Juice Blast upgrades. Time slows while you shop.
 - Space = Juice Blast (then click) · N call next wave early for bonus gold · F 2x speed · P pause · M mute
 - **Planter mix (V):** once you own the planter arm, set per-fruit sliders for what it sows.
