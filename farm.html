@@ -132,6 +132,8 @@ const ENEMIES = {
 };
 const BOSS_HP = [900, 2600, 6000];
 const LAST_WAVE = 15, WAVE_GAP = 30;
+const LATE = 1.18, CROW_EARLY = 4; // difficulty knobs: per-wave growth of pest hp and wave size after wave 6, crow weight before wave 7
+const late = n => Math.pow(LATE, Math.max(0, n - 6));
 const ARM_ANG = [0, 180, 60, 240, 120, 300].map(d => d * Math.PI / 180);
 
 const UPG = [
@@ -175,7 +177,7 @@ const popUsed = () => G.units.reduce((a, u) => a + FRUITS[u.type].w, 0);
 function newRun() {
   G = { gold: 45, wave: 0, timer: 40, q: [], qT: 0, hp: 150, units: [], foes: [], proj: [], plots: [], extra: [], U: {}, sel: 'apple', theta: 0, juiceCd: 0, armed: false,
     rally: { x: 700, y: C.y }, kills: 0, harv: 0, lost: 0, speed: 1, t: 0, endless: false, paused: false, lastPeck: 0 };
-  UKEYS.forEach(k => G.U[k] = 0); G.mix = loadMix(); G.mixN = {}; G.modes = {}; FRUIT_KEYS.forEach(k => G.modes[k] = 'front');
+  G.hurtBy = {}; UKEYS.forEach(k => G.U[k] = 0); G.mix = loadMix(); G.mixN = {}; G.modes = {}; FRUIT_KEYS.forEach(k => G.modes[k] = 'front');
   RINGS.forEach((rg, ri) => { for (let i = 0; i < rg.n; i++) { const a = i / rg.n * TAU + ri * 0.35 - Math.PI / 2; G.plots.push({ x: C.x + Math.cos(a) * rg.r, y: C.y + Math.sin(a) * rg.r, ring: ri, ang: mod(a, TAU), fruit: null, prog: 0, wet: 0, ripe: false, gold: false, last: null, anim: 0 }); } });
   G.hp = S.farmHP(); if (typeof dctx !== 'undefined') dctx.clearRect(0, 0, W, H); FX.parts.length = 0; FX.ghosts.length = 0;
 }
@@ -254,16 +256,17 @@ function spawnUnit(type, x, y, gold) {
   dust(x - 6, y + 8); dust(x + 6, y + 8); dust(x, y + 10); sparkle(x, y - 6, gold ? '#fff2a0' : '#ffffff'); if (gold) glowBurst(x, y, '#ffd84a', 8, 60, -30, 0.6, 2);
 }
 function spawnFoe(o) {
-  const n = o.w || G.wave, scale = 1 + 0.26 * (n - 1);
+  const n = o.w || G.wave, scale = (1 + 0.26 * (n - 1)) * late(n);
   let t = o.t, d = ENEMIES[t], hp = d.hp * scale, dmg = d.dmg * (1 + 0.06 * n);
   if (t === 'boss') hp = BOSS_HP[Math.min(2, (o.tier || 1) - 1)];
   const y = clamp(TOP + 56 + rnd() * (H - TOP - BOT - 112), TOP + 52, H - BOT - 48);
   G.foes.push({ t, x: W + 24 + rnd() * 20, y, hp, max: hp, dmg, cd: rnd(), slow: 0, flash: 0, r: d.r, fly: !!d.fly, seed: rnd() * 10, tp: null, mt: 3, face: -1, sent: !!o.sent });
 }
 function genWave(n) {
-  const q = []; let pts = 5 + n * 3 + n * n * 0.9; const pool = Object.keys(ENEMIES).filter(k => k !== 'boss' && ENEMIES[k].from <= n);
+  const q = []; let pts = (5 + n * 3 + n * n * 0.9) * late(n); const pool = Object.keys(ENEMIES).filter(k => k !== 'boss' && ENEMIES[k].from <= n);
   if (n % 5 === 0) { q.push({ t: 'boss', tier: n / 5 }); pts *= 0.6; }
-  while (pts > 0.5) { const k = pool[Math.floor(rnd() * pool.length)]; if (ENEMIES[k].pts > pts + 1.5) { if (pool.length > 1 && rnd() < 0.7) continue; } q.push({ t: k }); pts -= ENEMIES[k].pts; }
+  const ptsOf = k => k === 'crow' && n < 7 ? CROW_EARLY : ENEMIES[k].pts;
+  while (pts > 0.5) { const k = pool[Math.floor(rnd() * pool.length)]; if (ptsOf(k) > pts + 1.5) { if (pool.length > 1 && rnd() < 0.7) continue; } q.push({ t: k }); pts -= ptsOf(k); }
   for (let i = q.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [q[i], q[j]] = [q[j], q[i]]; }
   const dur = Math.min(14, 5 + n * 0.5); q.forEach((e, i) => e.at = i / q.length * dur); return q;
 }
@@ -318,6 +321,11 @@ function farm(dt) {
   for (const a of arms()) {
     const ang = G.theta + a.ang;
     for (const p of G.plots) { if (p.ring > G.U.ring) continue; if (mod(ang - p.ang, TAU) < d) armHit(a.role, p); }
+    // harvester blades slice crows that have landed on the wheel, so the farm is never completely helpless against flyers
+    if (a.role === 'H') for (const f of G.foes) {
+      if (!f.fly || !f.landed || f.hp <= 0) continue; const dx = f.x - C.x, dy = f.y - C.y; if (dx * dx + dy * dy > (ARM_LEN + 14) * (ARM_LEN + 14)) continue;
+      if (mod(ang - Math.atan2(dy, dx), TAU) < d) { dmgFoe(f, 20 * S.dmgM() * (1 + 0.1 * G.wave)); burst(f.x, f.y, '#222', 5, 40, -20, 0.3, 2); sparkle(f.x, f.y - 8, '#fff'); sfx('hit'); }
+    }
   }
 }
 
@@ -393,7 +401,7 @@ function units(dt) {
       const tx = f.tp === 'hub' ? C.x : f.tp.x, ty = f.tp === 'hub' ? C.y : f.tp.y, dx = tx - f.x, dy = ty - f.y, l = Math.hypot(dx, dy);
       f.landed = l < 40; if (l > 12) { mx = dx / l; my = dy / l; f.face = mx >= 0 ? 1 : -1; }
       else if (f.cd <= 0) { f.cd = d.rate; f.atk = 1; f.flash = 0.5;
-        if (f.tp === 'hub') hurtFarm(f.dmg); else { const p = f.tp; p.prog -= 0.3; p.ripe = false; burst(p.x, p.y, '#222', 4, 30, -20, 0.3, 2); sfx('hit'); if (p.prog <= 0) { floatText(p.x, p.y - 16, 'eaten!', '#ff8f7a', 13); p.fruit = null; p.prog = 0; p.gold = false; f.tp = null; } } }
+        if (f.tp === 'hub') hurtFarm(f.dmg, f.t); else { const p = f.tp; p.prog -= 0.3; p.ripe = false; burst(p.x, p.y, '#222', 4, 30, -20, 0.3, 2); sfx('hit'); if (p.prog <= 0) { floatText(p.x, p.y - 16, 'eaten!', '#ff8f7a', 13); p.fruit = null; p.prog = 0; p.gold = false; f.tp = null; } } }
     } else {
       let best = null, bd = 1e9; for (const s of G.units) { if (s.hp <= 0) continue; const dd = Math.hypot(s.x - f.x, s.y - f.y); if (dd < bd) { bd = dd; best = s; } }
       if (best && bd < 110) {
@@ -403,7 +411,7 @@ function units(dt) {
       } else {
         const dx = C.x - f.x, dy = C.y - f.y, l = Math.hypot(dx, dy);
         if (l > PLAT_R + f.r * 0.5) { mx = dx / l; my = dy / l; f.face = -1; }
-        else if (f.cd <= 0) { f.cd = d.rate; f.atk = 1; f.flash = 0.5; hurtFarm(f.dmg); }
+        else if (f.cd <= 0) { f.cd = d.rate; f.atk = 1; f.flash = 0.5; hurtFarm(f.dmg, f.t); }
       }
     }
     if (mx || my) { f.x += mx * sp * dt; f.y += my * sp * dt; }
@@ -447,7 +455,8 @@ function units(dt) {
   }
   sweepKeep(G.foes, f => f.hp <= 0);
 }
-function hurtFarm(n) { G.hp -= n; FX.flash = Math.min(0.5, FX.flash + 0.2); FX.shake = Math.max(FX.shake, 3); sfx('hurt'); }
+function worstPest() { let k = null, t = 0, all = 0; for (const x in G.hurtBy) { all += G.hurtBy[x]; if (G.hurtBy[x] > (G.hurtBy[k] || 0)) k = x; } if (!k || all < 1) return []; const tip = { crow: 'Crows slipped past: bananas, cherries and base-defense apples can stop them.', beetle: 'Beetles broke through: bring tanky fruit (watermelon, pineapple) to the front.', snail: 'Slow snails wore the farm down: use Hunt mode or Juice Blast to focus them.', aphid: 'Aphid swarms leaked: blueberry swarms and cherry bombs clear crowds.', boss: 'The Mole King got through: save Juice Blast for him.' }[k] || ''; return [[Math.round(G.hurtBy[k] / all * 100) + '% of farm damage came from ' + ENEMIES[k].name.toLowerCase() + 's.', '#c0392b'], [tip]]; }
+function hurtFarm(n, src) { if (src) G.hurtBy[src] = (G.hurtBy[src] || 0) + n; G.hp -= n; FX.flash = Math.min(0.5, FX.flash + 0.2); FX.shake = Math.max(FX.shake, 3); sfx('hurt'); }
 
 function castJuice(x, y) {
   const r = S.jR(), dmg = S.jDmg();
@@ -1290,7 +1299,7 @@ function render() {
   if (state === 'win' && G.duel) drawPanel([['You beat ' + MP.opp.name + (G.duelNote ? ' - ' + G.duelNote : '!'), '#2d7a1f'], [`Your farm survived to wave ${G.wave}`], [`${G.kills} pests squashed · ${G.harv} fruit harvested`]], 'DUEL WON!', 'Press ENTER or tap to leave', '#2d7a1f');
   else if (state === 'lose' && G.duel) drawPanel([['Your farm fell on wave ' + G.wave + '.', '#c0392b'], [`${MP.opp ? MP.opp.name : 'Your rival'} wins this one.`], [`${G.kills} pests squashed · ${G.harv} fruit harvested`]], 'DUEL LOST', 'Press ENTER or tap to leave', '#c0392b');
   else if (state === 'win') drawPanel([['You held off every wave and saved the orchard!', '#2d7a1f'], [`${G.kills} pests squashed · ${G.harv} fruit harvested`], [`Final gold: ${Math.floor(G.gold)}`]], 'ORCHARD SAVED!', 'ENTER = endless mode     N = new game', '#2d7a1f');
-  else if (state === 'lose') drawPanel([[`The pests overran your farm on wave ${G.wave}.`, '#c0392b'], [`${G.kills} pests squashed · ${G.harv} fruit harvested`], [`Best run: wave ${best}`]], 'FARM LOST', 'Press ENTER or tap to try again', '#c0392b');
+  else if (state === 'lose') drawPanel([[`The pests overran your farm on wave ${G.wave}.`, '#c0392b'], [`${G.kills} pests squashed · ${G.harv} fruit harvested`], [`Best run: wave ${best}`], ...worstPest()], 'FARM LOST', 'Press ENTER or tap to try again', '#c0392b');
   if (state === 'title') drawTitle(tt);
 }
 
