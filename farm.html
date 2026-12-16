@@ -97,6 +97,13 @@ const UPG = [
   { k: 'juice', sec: 'Farm',  name: () => 'Juice Blast', desc: 'Bigger, stronger, faster cooldown', costs: [70, 150, 280] },
 ];
 const UKEYS = UPG.map(u => u.k);
+const MODES = [
+  { k: 'front', label: 'Frontline', ico: 'F', col: '#e0852b', desc: 'Hold the rally flag and fight ahead of the farm.' },
+  { k: 'back', label: 'Back line', ico: 'R', col: '#3f9ee0', desc: 'Stand behind the flag, shoot over the front. Best for ranged fruit.' },
+  { k: 'base', label: 'Base defense', ico: 'D', col: '#3fa85a', desc: 'Wait in the middle of the farm and hit anything that reaches it. Great vs crows.' },
+  { k: 'hunt', label: 'Hunt', ico: 'H', col: '#d8453a', desc: 'Chase any pest on the field, no leash.' },
+];
+function cycleMode(k, dir = 1) { const i = MODES.findIndex(m => m.k === G.modes[k]), m = MODES[(i + dir + MODES.length) % MODES.length]; G.modes[k] = m.k; for (const u of G.units) if (u.type === k) { u.tgt = null; u.rt = 0; } toast(`${FRUITS[k].name}: ${m.label}`, m.col === '#e0852b' ? '#ffd9a0' : '#fff6c8'); sfx('plant'); }
 
 // ---------------------------------------------------------------- state
 let G = null, state = 'title', best = 0;
@@ -116,7 +123,7 @@ const popUsed = () => G.units.reduce((a, u) => a + FRUITS[u.type].w, 0);
 function newRun() {
   G = { gold: 45, wave: 0, timer: 40, q: [], qT: 0, hp: 150, units: [], foes: [], proj: [], plots: [], extra: [], U: {}, sel: 'apple', theta: 0, juiceCd: 0, armed: false,
     rally: { x: 700, y: C.y }, kills: 0, harv: 0, lost: 0, speed: 1, t: 0, endless: false, paused: false, lastPeck: 0 };
-  UKEYS.forEach(k => G.U[k] = 0);
+  UKEYS.forEach(k => G.U[k] = 0); G.modes = {}; FRUIT_KEYS.forEach(k => G.modes[k] = 'front');
   RINGS.forEach((rg, ri) => { for (let i = 0; i < rg.n; i++) { const a = i / rg.n * TAU + ri * 0.35 - Math.PI / 2; G.plots.push({ x: C.x + Math.cos(a) * rg.r, y: C.y + Math.sin(a) * rg.r, ring: ri, ang: mod(a, TAU), fruit: null, prog: 0, wet: 0, ripe: false, gold: false, last: null, anim: 0 }); } });
   G.hp = S.farmHP(); if (typeof dctx !== 'undefined') dctx.clearRect(0, 0, W, H); FX.parts.length = 0; FX.ghosts.length = 0;
 }
@@ -229,18 +236,53 @@ function nearestFoe(s, air) { let b = null, bd = 1e9; for (const f of G.foes) { 
 function dmgFoe(f, n) { f.hp -= n; f.flash = 1; }
 function explode(x, y, r, dmg, groundOnly) { for (const f of G.foes) if (f.hp > 0 && !(groundOnly && f.fly) && Math.hypot(f.x - x, f.y - y) < r + f.r) dmgFoe(f, dmg); ring(x, y, r, '#ffb347'); fireball(x, y, r * 1.1); burst(x, y, '#ff9a3c', 12, 90, -30, 0.5, 3); glowBurst(x, y, '#ffd27a', 10, 100, -30, 0.5, 2); splat(x, y, '#2a1a0c', 3, r * 0.5, 9); FX.shake = Math.max(FX.shake, 4); sfx('boom'); }
 
+const nearFarm = f => Math.hypot(f.x - C.x, f.y - C.y) < PLAT_R + 60;
+function foeThreat(f) { let v = 0; if (f.fly) v += f.landed ? 85 : 40; if (nearFarm(f)) v += 70; if (f.t === 'boss') v += 20; else if (f.t === 'beetle' || f.t === 'snail') v += 10; return v; }
+// Smart targeting: weigh threat to the farm, flyers for anti-air fruit, wounded/one-hit kills, focus-fire without overkill, clusters for bombers.
+function pickTarget(s, d, dm) {
+  let best = null, bs = -1e9; const leash = Math.hypot(s.x - G.rally.x, s.y - G.rally.y) < 460, dmg = d.dmg * dm;
+  for (const f of G.foes) {
+    if (f.hp <= 0 || (f.fly && !f.landed && !d.air)) continue;
+    const dd = Math.hypot(f.x - s.x, f.y - s.y), nf = nearFarm(f), mode = G.modes[s.type];
+    if (mode === 'base') { if (Math.hypot(f.x - C.x, f.y - C.y) > PLAT_R + 130) continue; } else if (mode === 'hunt') { if (dd > 520 && !nf) continue; } else if (!((dd < 220 && leash) || nf)) continue;
+    const th = foeThreat(f); let sc = -dd * 0.9 + th;
+    if (d.air && f.fly) sc += 55;
+    sc += (1 - f.hp / f.max) * 35; if (f.hp <= dmg * 1.05) sc += 25;
+    sc -= 14 * (f.nt || 0); if ((f.inc || 0) >= f.hp && !d.aoe) sc -= 90;
+    if (s.tgt === f) sc += 22;
+    if (d.boom) { const cl = f.nb || 0; if (!(cl >= 2 || f.hp >= 45 || f.fly || th >= 70)) continue; sc += cl * 16 + Math.min(f.hp, 120) * 0.3; }
+    else if (d.aoe) sc += (f.nb || 0) * 10;
+    if (d.thorns && (f.t === 'beetle' || f.t === 'snail' || f.t === 'boss')) sc += 28;
+    if (sc > bs) { bs = sc; best = f; }
+  }
+  return best;
+}
+function homePos(s) {
+  const m = G.modes[s.type];
+  if (m === 'base') { const a = s.seed * 2.4 + (s.id | 0) * 1.7, r0 = 48 + hash(s.id | 0, 3) * 100; return [C.x + Math.cos(a) * r0, C.y + Math.sin(a) * r0]; }
+  if (m === 'back') { const dx = C.x - G.rally.x, dy = C.y - G.rally.y, l = Math.hypot(dx, dy) || 1; return [G.rally.x + dx / l * 140 + s.ox * 0.6, clamp(G.rally.y + dy / l * 140 + s.oy * 0.6, TOP + 50, H - BOT - 46)]; }
+  return [G.rally.x + s.ox, clamp(G.rally.y + s.oy, TOP + 20, H - BOT - 20)];
+}
 function units(dt) {
   const dm = S.dmgM();
+  for (const f of G.foes) { f.nt = 0; f.inc = 0; f.nb = 0; }
+  for (let i = 0; i < G.foes.length; i++) for (let j = i + 1; j < G.foes.length; j++) { const a = G.foes[i], b = G.foes[j]; if (a.fly === b.fly && Math.abs(a.x - b.x) < 55 && Math.hypot(a.x - b.x, a.y - b.y) < 55) { a.nb++; b.nb++; } }
+  for (const s of G.units) if (s.tgt && s.tgt.hp > 0 && s.hp > 0) { s.tgt.nt++; s.tgt.inc += FRUITS[s.type].dmg * dm; }
   for (const s of G.units) {
     if (s.hp <= 0) continue; const d = FRUITS[s.type]; s.cd -= dt; s.flash = Math.max(0, s.flash - dt * 5); s.atk = Math.max(0, s.atk - dt * 4);
-    let [f, fd] = nearestFoe(s, d.air); const rx = G.rally.x + s.ox, ry = clamp(G.rally.y + s.oy, TOP + 20, H - BOT - 20);
-    let tgt = null; if (f && fd < 200 && Math.hypot(s.x - G.rally.x, s.y - G.rally.y) < 460) tgt = f;
-    if (!tgt) { let bt = null, bd2 = 1e9; for (const t2 of G.foes) { if (t2.hp <= 0 || (t2.fly && !t2.landed && !d.air) || Math.hypot(t2.x - C.x, t2.y - C.y) > PLAT_R + 60) continue; const dd = Math.hypot(t2.x - s.x, t2.y - s.y); if (dd < bd2) { bd2 = dd; bt = t2; } } if (bt) { tgt = bt; fd = bd2; } }
+    const [rx, ry] = homePos(s);
+    s.rt = (s.rt === undefined ? 0 : s.rt) - dt; let tgt = s.tgt;
+    if (!(tgt && tgt.hp > 0 && !(tgt.fly && !tgt.landed && !d.air)) || s.rt <= 0) {
+      if (s.tgt && s.tgt.hp > 0) { s.tgt.nt--; s.tgt.inc -= d.dmg * dm; }
+      tgt = s.tgt = pickTarget(s, d, dm); s.rt = 0.3 + rnd() * 0.15; if (tgt) { tgt.nt++; tgt.inc += d.dmg * dm; }
+    }
+    let fd = tgt ? Math.hypot(tgt.x - s.x, tgt.y - s.y) : 0;
     let mx = 0, my = 0, spd = d.spd;
     if (tgt) {
       const reach = d.range + tgt.r + s.r * 0.6;
       if (fd <= reach) {
         s.face = tgt.x >= s.x ? 1 : -1;
+        if (d.ranged && fd < d.range * 0.5 && !tgt.fly) { const a = Math.atan2(s.y - tgt.y, s.x - tgt.x); mx = Math.cos(a); my = Math.sin(a); spd *= 0.85; }
         if (s.cd <= 0) {
           s.cd = d.rate; s.atk = 1;
           if (d.boom) { explode(s.x, s.y, d.aoe, d.dmg * dm, false); s.hp = 0; }
@@ -400,6 +442,7 @@ addEventListener('keydown', e => {
     else if ((k === 'enter' || k === ' ') && !e.repeat) buy(shopSel); return;
   }
   if (e.repeat) return;
+  if (e.shiftKey && /^Digit[1-6]$/.test(e.code)) { const fk = FRUIT_KEYS[+e.code.slice(5) - 1]; if (unlocked(fk)) cycleMode(fk); return; }
   if (/^[1-6]$/.test(k)) { G.sel = FRUIT_KEYS[+k - 1]; sfx('plant'); }
   else if (k === 'b') openShop(); else if (k === ' ' || k === 'j') toggleArm(); else if (k === 'n') callWave(); else if (k === 'f') G.speed = G.speed === 1 ? 2 : 1;
   else if (k === 'p') state = 'pause'; else if (k === 'escape') { if (G.armed) G.armed = false; else state = 'pause'; }
@@ -777,6 +820,12 @@ function drawArms(tt) {
 }
 function sparkleDraw(x, y, s, col) { ctx.save(); ctx.translate(x, y); ctx.fillStyle = col; ctx.beginPath(); for (let i = 0; i < 8; i++) { const a = i * Math.PI / 4, q = i % 2 ? s * 0.22 : s; ctx.lineTo(Math.cos(a) * q, Math.sin(a) * q); } ctx.closePath(); ctx.fill(); ctx.restore(); }
 function drawMarkers(tt) {
+  if (UI.tip && G.modes) { const m = G.modes[UI.tip], col = (MODES.find(q => q.k === m) || MODES[0]).col; ctx.save(); ctx.strokeStyle = col; ctx.fillStyle = col; ctx.lineWidth = 3; ctx.setLineDash([10, 8]); ctx.lineDashOffset = -tt * 24;
+    if (m === 'base') { ctx.globalAlpha = 0.18; ctx.beginPath(); ctx.arc(C.x, C.y, PLAT_R + 130, 0, TAU); ctx.fill(); ctx.globalAlpha = 0.9; ctx.stroke(); }
+    else if (m === 'back') { const dx = C.x - G.rally.x, dy = C.y - G.rally.y, l = Math.hypot(dx, dy) || 1, bx = G.rally.x + dx / l * 140, by = G.rally.y + dy / l * 140; ctx.globalAlpha = 0.2; ctx.beginPath(); ctx.arc(bx, by, 46, 0, TAU); ctx.fill(); ctx.globalAlpha = 0.9; ctx.stroke(); }
+    else if (m === 'hunt') { ctx.globalAlpha = 0.9; ctx.setLineDash([]); ctx.beginPath(); for (let i = 0; i < 3; i++) { const x = G.rally.x + 40 + i * 50; ctx.moveTo(x, G.rally.y - 14); ctx.lineTo(x + 18, G.rally.y); ctx.lineTo(x, G.rally.y + 14); } ctx.stroke(); }
+    else { ctx.globalAlpha = 0.2; ctx.beginPath(); ctx.arc(G.rally.x, G.rally.y, 60, 0, TAU); ctx.fill(); ctx.globalAlpha = 0.9; ctx.stroke(); }
+    ctx.restore(); }
   const rx = G.rally.x, ry = G.rally.y; ctx.strokeStyle = 'rgba(140,215,255,.55)'; ctx.setLineDash([5, 7]); ctx.lineDashOffset = -tt * 14; ctx.lineWidth = 2; ctx.beginPath(); ctx.arc(rx, ry, 34 + Math.sin(tt * 3) * 2, 0, TAU); ctx.stroke(); ctx.setLineDash([]);
   ell(rx + 3, ry + 7, 9, 3.5, 'rgba(0,0,0,.35)'); ctx.strokeStyle = '#4a2c12'; ctx.lineWidth = 4; ctx.beginPath(); ctx.moveTo(rx, ry + 6); ctx.lineTo(rx, ry - 26); ctx.stroke(); ctx.strokeStyle = '#a9743c'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(rx - 1, ry + 6); ctx.lineTo(rx - 1, ry - 26); ctx.stroke(); circ(rx, ry - 27, 3, '#ffd23c');
   ctx.fillStyle = LG(rx, 0, rx + 22, 0, [[0, '#4da6ff'], [1, '#1f6fd0']]); ctx.beginPath(); ctx.moveTo(rx, ry - 25); for (let i = 0; i <= 8; i++) ctx.lineTo(rx + i * 2.8, ry - 25 + 6 + Math.sin(tt * 6 + i * 0.7) * 2.2 * (i / 8)); for (let i = 8; i >= 0; i--) ctx.lineTo(rx + i * 2.8, ry - 13 + Math.sin(tt * 6 + i * 0.7) * 2.2 * (i / 8)); ctx.closePath(); ctx.fill(); ctx.strokeStyle = '#123e7a'; ctx.lineWidth = 1.4; ctx.stroke();
@@ -824,7 +873,7 @@ function hintText() {
   return 'Click the field to move your rally flag · Space = Juice Blast';
 }
 function drawHUD(tt) {
-  UI.btns = []; wood(0, 0, W, TOP); ctx.fillStyle = '#2a1608'; ctx.fillRect(0, TOP - 4, W, 4); ctx.fillStyle = 'rgba(255,200,120,.25)'; ctx.fillRect(0, TOP - 4, W, 1);
+  UI.btns = []; UI.tip = null; wood(0, 0, W, TOP); ctx.fillStyle = '#2a1608'; ctx.fillRect(0, TOP - 4, W, 4); ctx.fillStyle = 'rgba(255,200,120,.25)'; ctx.fillRect(0, TOP - 4, W, 1);
   ctx.fillStyle = 'rgba(0,0,0,.35)'; rr(8, 7, 124, 30, 15); ctx.fill(); coin(26, 22, 11); txt(String(Math.floor(G.gold)), 44, 23, 21, '#ffe36e');
   txt(`WAVE ${Math.max(1, G.wave)}${G.endless ? '' : '/' + LAST_WAVE}`, 146, 23, 18, '#fff6c8');
   if (!G.endless) for (let i = 1; i <= LAST_WAVE; i++) { const x = 250 + (i - 1) * 11, done = i <= G.wave, boss = i % 5 === 0, cur = i === G.wave; ctx.fillStyle = done ? (boss ? '#ff6a5a' : '#ffd23c') : 'rgba(0,0,0,.45)'; ctx.beginPath(); ctx.arc(x, 23, boss ? 5 : 3.6, 0, TAU); ctx.fill(); ctx.strokeStyle = boss ? '#ff6a5a' : 'rgba(255,230,170,.5)'; ctx.lineWidth = 1.4; ctx.stroke(); if (cur) { ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.arc(x, 23, 7 + Math.sin(tt * 6), 0, TAU); ctx.stroke(); } }
@@ -836,12 +885,17 @@ function drawHUD(tt) {
   const by = H - BOT; wood(0, by, W, BOT, true); ctx.fillStyle = '#2a1608'; ctx.fillRect(0, by, W, 3); ctx.fillStyle = 'rgba(255,200,120,.25)'; ctx.fillRect(0, by + 3, W, 1);
   FRUIT_KEYS.forEach((k, i) => {
     const x = 10 + i * 66, y = by + 7, d = FRUITS[k], sel = G.sel === k, lock = !unlocked(k); UI.btns.push({ x, y, w: 62, h: 44, fn: () => { if (lock) { openShop(); } else { G.sel = k; sfx('plant'); } } });
+    if (!lock) UI.btns.splice(UI.btns.length - 1, 0, { x: x + 40, y: y + 1, w: 21, h: 18, fn: () => cycleMode(k) });
     const lift = sel ? -2 : 0; ctx.fillStyle = 'rgba(0,0,0,.4)'; rr(x, y + 3, 62, 44, 9); ctx.fill();
     ctx.fillStyle = sel ? LG(0, y, 0, y + 44, [[0, '#fff2c0'], [1, '#e8c060']]) : LG(0, y, 0, y + 44, [[0, '#6a4524'], [1, '#3e2410']]); rr(x, y + lift, 62, 44, 9); ctx.fill(); ctx.strokeStyle = sel ? '#ffb02a' : '#2a1608'; ctx.lineWidth = sel ? 3 : 2; ctx.stroke(); if (sel) glowAt(x + 31, y + 22, 40, 'rgba(255,200,70,.35)', 1);
     ctx.globalAlpha = lock ? 0.28 : 1; drawFruitIcon(k, x + 24, y + 25 + lift, Math.min(13, d.r * 0.82 + 2), false); ctx.globalAlpha = 1;
     ptxt(String(i + 1), x + 7, y + 9 + lift, 10, sel ? '#7a4b24' : '#d9b98a');
+    if (!lock) { const m = MODES.find(q => q.k === G.modes[k]), bx = x + 40, by2 = y + 1 + lift, hv = UI.mx >= bx && UI.mx < bx + 21 && UI.my >= y + 1 && UI.my < y + 19; if (hv) UI.tip = k;
+      ctx.fillStyle = 'rgba(0,0,0,.45)'; rr(bx, by2 + 1.5, 21, 18, 6); ctx.fill(); ctx.fillStyle = LG(0, by2, 0, by2 + 18, [[0, hv ? lite2(m.col) : m.col], [1, '#2a1608']]); rr(bx, by2, 21, 18, 6); ctx.fill(); ctx.lineWidth = 1.8; ctx.strokeStyle = hv ? '#fff' : '#2a1608'; ctx.stroke(); ctx.fillStyle = 'rgba(255,255,255,.3)'; rr(bx + 2, by2 + 1.5, 17, 6, 3); ctx.fill(); txt(m.ico, bx + 10.5, by2 + 9.5, 12, '#fff', 'center'); }
     if (lock) { txt(d.unlock + 'g', x + 44, y + 35 + lift, 11, '#ffd27a', 'center'); } else { coin(x + 36, y + 33 + lift, 5); txt(String(d.cost), x + 51, y + 34 + lift, 11, G.gold >= d.cost ? '#ffe36e' : '#ff8f7a', 'center'); }
   });
+  if (UI.tip) { const k = UI.tip, m = MODES.find(q => q.k === G.modes[k]), n = FRUIT_KEYS.indexOf(k) + 1, tw = 560, tx = 10, ty = by - 64; ctx.fillStyle = 'rgba(0,0,0,.45)'; rr(tx + 2, ty + 4, tw, 56, 12); ctx.fill(); ctx.fillStyle = LG(0, ty, 0, ty + 56, [[0, '#fff9e4'], [1, '#f0dcae']]); rr(tx, ty, tw, 56, 12); ctx.fill(); ctx.lineWidth = 3; ctx.strokeStyle = m.col; ctx.stroke();
+    ptxt(`${FRUITS[k].name}: ${m.label}`, tx + 14, ty + 17, 15, '#3b2612'); ptxt(m.desc, tx + 14, ty + 35, 12, '#5a4228', 'left', 'normal'); ptxt(`Click the badge or Shift+${n} to change orders`, tx + 14, ty + 49, 11, '#9a7a4a', 'left', 'normal'); }
   btn('shop', 420, by + 8, 104, 40, openShop, 'SHOP [B]');
   const jr = G.juiceCd > 0; btn('juice', 534, by + 8, 140, 40, toggleArm, jr ? `Juice ${Math.ceil(G.juiceCd)}s` : (G.armed ? 'AIM... [Esc]' : 'JUICE BLAST [Space]'), { sz: 13, col: G.armed ? '#e04a3a' : '#e0852b', col2: G.armed ? '#9a2218' : '#a85a14', cd: jr ? G.juiceCd / S.jCd() : 0 });
   btn('speed', 684, by + 8, 64, 40, () => { G.speed = G.speed === 1 ? 2 : 1; }, G.speed === 2 ? '2x >>' : '1x [F]', { col: G.speed === 2 ? '#3b9be0' : '#8a6a44', col2: G.speed === 2 ? '#1f5f9f' : '#5a4228', sz: 13 });
@@ -857,7 +911,7 @@ function drawTitle(tt) {
   ctx.save(); ctx.translate(W / 2, y); ctx.font = 'bold 92px "Trebuchet MS",system-ui,sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'; ctx.lineJoin = 'round'; ctx.lineWidth = 16; ctx.strokeStyle = '#3a1a06'; ctx.strokeText('FRUIT LEGION', 0, 5); ctx.lineWidth = 9; ctx.strokeStyle = '#a85a14'; ctx.strokeText('FRUIT LEGION', 0, 0); ctx.fillStyle = LG(0, -44, 0, 44, [[0, '#fff6a8'], [.5, '#ffd23c'], [1, '#f0961c']]); ctx.fillText('FRUIT LEGION', 0, 0); ctx.restore();
   txt('Your farm wheel grows an army. The pests are coming.', W / 2, y + 66, 21, '#fff6c8', 'center');
   FRUIT_KEYS.forEach((k, i) => { const x = W / 2 - 250 + i * 100, b = Math.abs(Math.sin(tt * 4 + i)) * 12; blit(shadowSpr(), x, y + 160, 1.1 - b * 0.01, 1, 0, 0.6); drawFruitIcon(k, x, y + 128 - b, 28, false); });
-  const L = ['The WHEEL spins: sprinkler arms water your crops, harvester arms turn ripe fruit into soldiers.', 'Click the dirt circles to plant (1-6 picks the fruit). Click a ripe fruit to harvest it by hand.', 'Click the battlefield to move your rally flag. SPACE = Juice Blast.', 'Kill pests for gold. Press B to buy upgrades: more arms, more plots, new fruit, tougher troops.', `Survive ${LAST_WAVE} waves. Crows eat crops: only bananas and cherries can hit flyers in the air.`];
+  const L = ['The WHEEL spins: sprinkler arms water your crops, harvester arms turn ripe fruit into soldiers.', 'Click the dirt circles to plant (1-6 picks the fruit). Click a ripe fruit to harvest it by hand.', 'Click the battlefield to move your rally flag. SPACE = Juice Blast.', 'Kill pests for gold. Press B to buy upgrades: more arms, more plots, new fruit, tougher troops.', 'Click the corner badge on a fruit (or Shift+1-6) to set its orders: Frontline, Back line, Base defense or Hunt.', `Survive ${LAST_WAVE} waves. Crows eat crops: only bananas and cherries can hit flyers in the air.`];
   L.forEach((s, i) => txt(s, W / 2, y + 215 + i * 30, 16, '#fff', 'center', 'normal'));
   ctx.globalAlpha = 0.65 + Math.sin(tt * 5) * 0.35; txt('Press ENTER or tap to start', W / 2, 572, 27, '#8cf07a', 'center'); ctx.globalAlpha = 1; if (best) txt(`Best: wave ${best}`, W / 2, 606, 15, '#ffe9a8', 'center');
 }
