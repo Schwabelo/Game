@@ -32,7 +32,12 @@ Open `farm.html` in a browser. A spinning farm wheel grows fruit soldiers to fig
 - **Shop (B):** faster wheel, extra arms, more plot rings, veteran training, new fruit, fence, Juice Blast upgrades. Time slows while you shop.
 - Space = Juice Blast (then click) · N call next wave early for bonus gold · F 2x speed · P pause · M mute
 - **Planter mix (V):** once you own the planter arm, set per-fruit sliders for what it sows.
-- **Online duel (D on the title screen):** peer-to-peer via PeerJS. You get a permanent code (kept in your browser's storage); share it, add friends' codes, and challenge them. Each player defends their own farm and spends gold to send extra pests at the other (Q/W/E/R, unlocks at wave 2); first farm to fall loses. Loads PeerJS from unpkg on demand (solo play never touches the network). To use your own broker for testing, add `?peerhost=HOST&peerport=9000` to the URL.
+- **Play online (D on the title screen):** peer-to-peer via PeerJS. You get a permanent code (kept in your browser's storage); share it, add friends' codes, and pick a mode per friend:
+  - **Co-op**: one shared base with two wheels (double the plots). One wheel is yours, the other your friend's; gold, shop, army, orders and planter mix are shared, and you fight the waves together.
+  - **PvP**: two bases on one battlefield, each with its own wheel, shop, gold and army. Move your rally flag toward their base to push; destroy it to win. Passive +3 gold/s and kill bounties, no pests.
+  - **Pests**: the classic duel. Each player defends their own farm and spends gold to send extra pests at the other (Q/W/E/R, unlocks at wave 2); first farm to fall loses.
+
+  Co-op and PvP run one simulation on the challenger's machine; the other player sends actions and draws snapshots (about 16 per second), so the host has zero lag and the guest feels the connection's ping. Loads PeerJS from unpkg on demand (solo play never touches the network). To use your own broker for testing, add `?peerhost=HOST&peerport=9000` to the URL.
 
 # Dirt Rich (the earlier farming game)
 
