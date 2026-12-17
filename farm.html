@@ -313,6 +313,7 @@ function genWave(n) {
   for (let i = q.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [q[i], q[j]] = [q[j], q[i]]; }
   const dur = Math.min(14, 5 + n * 0.5); q.forEach((e, i) => e.at = i / q.length * dur); return q;
 }
+const waveActive = () => G.remote ? G.q.length > 0 || G.foes.length > 0 : G.q.some(e => !e.sent) || G.foes.some(f => !f.sent && f.hp > 0);
 function startWave() {
   G.wave++; G.q = genWave(G.wave); G.qT = 0; sfx('horn');
   const boss = G.wave % 5 === 0;
@@ -320,7 +321,7 @@ function startWave() {
 }
 function callWave() {
   if (G.remote) { if (LAYN === 'coop') gsend({ k: 'call' }); return; } if (LAYN === 'pvp') return;
-  if (G.q.length || (G.wave >= LAST_WAVE && !G.endless)) return; if (G.wave >= LAST_WAVE && G.endless) {}
+  if (waveActive() || (G.wave >= LAST_WAVE && !G.endless)) return; if (G.wave >= LAST_WAVE && G.endless) {}
   const b = Math.round(G.timer * 0.8); G.gold += b; if (b > 0) floatText(260, TOP + 30, `+${b}g early bonus`, '#ffe36e', 16); startWave(); G.timer = WAVE_GAP;
 }
 
@@ -547,7 +548,7 @@ function sim(dt) {
   if (LAYN === 'pvp') return simPvp(dt);
   G.t += dt; if (G.juiceCd > 0) G.juiceCd -= dt; if (G.duel) for (const e in G.duel.cd) if (G.duel.cd[e] > 0) G.duel.cd[e] -= dt;
   if (G.q.length) { G.qT += dt; while (G.q.length && G.q[0].at <= G.qT) spawnFoe(G.q.shift()); }
-  if (G.wave < LAST_WAVE || G.endless) { G.timer -= dt; if (G.timer <= 0) { startWave(); G.timer = WAVE_GAP; } }
+  if (G.wave < LAST_WAVE || G.endless) { G.timer = Math.max(0, G.timer - dt); if (G.timer <= 0 && !waveActive()) { startWave(); G.timer = WAVE_GAP; } }
   farm(dt); units(dt);
   if (!G.foes.length) G.hp = Math.min(S.farmHP(), G.hp + 1.2 * dt);
   if (G.wave > 0 && !G.q.length && !G.foes.length && G.cleared !== G.wave) { G.cleared = G.wave; const b = 8 + G.wave * 3; G.gold += b; floatText(C.x + 330, C.y - 60, `Wave cleared! +${b}g`, '#ffe36e', 20); sfx('coin'); }
@@ -1504,9 +1505,9 @@ function drawHUD(tt) {
   if (LAYN === 'pvp') drawPvpTop(tt); else {
   txt(`WAVE ${Math.max(1, G.wave)}${G.endless ? '' : '/' + LAST_WAVE}`, 146, 23, 18, '#fff6c8');
   if (!G.endless) for (let i = 1; i <= LAST_WAVE; i++) { const x = 250 + (i - 1) * 11, done = i <= G.wave, boss = i % 5 === 0, cur = i === G.wave; ctx.fillStyle = done ? (boss ? '#ff6a5a' : '#ffd23c') : 'rgba(0,0,0,.45)'; ctx.beginPath(); ctx.arc(x, 23, boss ? 5 : 3.6, 0, TAU); ctx.fill(); ctx.strokeStyle = boss ? '#ff6a5a' : 'rgba(255,230,170,.5)'; ctx.lineWidth = 1.4; ctx.stroke(); if (cur) { ctx.strokeStyle = '#fff'; ctx.beginPath(); ctx.arc(x, 23, 7 + Math.sin(tt * 6), 0, TAU); ctx.stroke(); } }
-  const canCall = !G.q.length && (G.wave < LAST_WAVE || G.endless), tl = Math.ceil(G.timer);
+  const wa = waveActive(), canCall = !wa && (G.wave < LAST_WAVE || G.endless), tl = Math.ceil(G.timer);
   if (G.wave >= LAST_WAVE && !G.endless) txt(G.foes.length || G.q.length ? 'Final wave! Defeat them all!' : 'Victory!', 520, 23, 17, '#ffb0a0', 'center');
-  else { txt(G.wave === 0 ? `First wave in ${tl}s` : `Next wave in ${tl}s`, 470, 23, 15, tl <= 5 ? '#ff9a7a' : '#ecd9b4', 'center'); btn('call', 548, 7, 168, 30, callWave, `Call now (+${Math.round(G.timer * 0.8)}g) [N]`, { sz: 12, dis: !canCall, col: '#4aa85a', col2: '#2a7a3a' }); }
+  else { txt(wa && tl <= 0 ? 'Clear the wave first!' : G.wave === 0 ? `First wave in ${tl}s` : `Next wave in ${tl}s`, 470, 23, 15, tl <= 5 ? '#ff9a7a' : '#ecd9b4', 'center'); btn('call', 548, 7, 168, 30, callWave, `Call now (+${Math.round(G.timer * 0.8)}g) [N]`, { sz: 12, dis: !canCall, col: '#4aa85a', col2: '#2a7a3a' }); }
   const hf = Math.max(0, G.hp / S.farmHP()); bar(738, 9, 196, 26, hf, hf > 0.5 ? '#7be25f' : hf > 0.25 ? '#ffd24a' : '#ff6a5a', hf > 0.5 ? '#2f9a22' : hf > 0.25 ? '#c98410' : '#b8261a', `FARM ${Math.ceil(G.hp)}/${S.farmHP()}`);
   txt(`ARMY ${G.units.length}`, W - 14, 23, 15, '#ecd9b4', 'right'); }
   const by = H - BOT;
