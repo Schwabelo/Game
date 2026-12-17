@@ -685,25 +685,43 @@ function mpLoadLib() {
     el.onload = () => window.Peer ? res() : rej(new Error('PeerJS failed to initialise')); el.onerror = () => rej(new Error('Could not load PeerJS (offline or blocked?)')); document.head.appendChild(el);
   });
 }
+const ICE = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302', 'stun:stun2.l.google.com:19302'] }, { urls: 'stun:stun.cloudflare.com:3478' }, { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }];
 function mpStart() {
   if (MP.peer && !MP.peer.destroyed && MP.peer.open) return Promise.resolve();
   if (MP.starting) return MP.starting;
-  MP.status = 'connecting'; mpRender();
-  return MP.starting = mpLoadLib().then(() => new Promise((res, rej) => {
-    const q = new URLSearchParams(location.search), o = { debug: 0 };
+  MP.status = 'connecting'; mpRender(); MP.wanted = true; let idTries = 0;
+  const attempt = () => mpLoadLib().then(() => new Promise((res, rej) => {
+    const q = new URLSearchParams(location.search), o = { debug: 0, config: { iceServers: ICE, sdpSemantics: 'unified-plan' } };
     if (q.get('peerhost')) { o.host = q.get('peerhost'); o.port = +q.get('peerport') || 9000; o.path = q.get('peerpath') || '/'; o.secure = q.get('peersecure') === '1'; }
-    const peer = MP.peer = new window.Peer(ID_PRE + MP.code, o);
-    peer.on('open', () => { MP.status = 'online'; mpRender(); res(); mpPingAll(); });
+    const peer = MP.peer = new window.Peer(ID_PRE + MP.code, o); let opened = false;
+    const drop = () => { try { peer.destroy(); } catch (e) {} if (MP.peer === peer) MP.peer = null; };
+    peer.on('open', () => { opened = true; MP.status = 'online'; MP.err = ''; MP.bo = 0; mpRender(); res(); mpPingAll(); });
     peer.on('connection', mpIncoming);
-    peer.on('disconnected', () => { if (!peer.destroyed) { MP.status = 'connecting'; mpRender(); setTimeout(() => { try { peer.reconnect(); } catch (e) {} }, 2000); } });
+    peer.on('disconnected', () => mpReconnect(peer));
+    peer.on('close', () => { if (MP.peer === peer) MP.peer = null; });
     peer.on('error', err => {
       const t = err && err.type, m = String(err && err.message || '');
       if (t === 'peer-unavailable') { const id = (m.match(/fruitlegion-([A-Z0-9]{8})/) || [])[1]; if (id) { MP.presence[id] = { on: false, at: Date.now() }; if (MP.out && MP.out.code === id) { mpOutEnd(); mpMsg('That friend is not online right now.'); } mpRender(); } return; }
-      if (t === 'unavailable-id') { MP.status = 'error'; MP.err = 'This code is already online somewhere else (another tab or device). Close that one, or pick another code.'; try { peer.destroy(); } catch (e) {} MP.peer = null; MP.starting = null; mpRender(); rej(new Error('id taken')); return; }
-      if (!MP.peer || !MP.peer.open) { MP.status = 'error'; MP.err = 'Could not reach the PeerJS server (' + (t || 'error') + ').'; MP.starting = null; mpRender(); rej(err); } else mpMsg('Network hiccup: ' + (t || m));
+      if (t === 'unavailable-id') { drop(); if (++idTries <= 14) { MP.status = 'connecting'; MP.err = ''; mpMsg('Your code is still registered from your last visit, retrying (' + idTries + '/14)...'); mpRender(); rej({ retry: 6000 }); } else { MP.status = 'error'; MP.err = 'This code is already online somewhere else (another tab or device). Close that one, or pick another code.'; mpRender(); rej(new Error('id taken')); } return; }
+      if (!opened) { drop(); MP.status = 'error'; MP.err = 'Could not reach the PeerJS server (' + (t || 'error') + '). Retrying...'; mpRender(); rej({ retry: 8000 }); return; }
+      if (['network', 'server-error', 'socket-error', 'socket-closed'].includes(t)) { mpMsg('Connection to the server dropped, reconnecting...'); mpReconnect(peer); } else mpMsg('Network hiccup: ' + (t || m));
     });
-  })).finally(() => { MP.starting = null; });
+  })).catch(e => { if (e && e.retry && MP.wanted) return new Promise(r => setTimeout(r, e.retry)).then(attempt); throw e; });
+  return MP.starting = attempt().finally(() => { MP.starting = null; });
 }
+function mpReconnect(peer) { // keep trying to get back on the broker, backing off up to 15s
+  if (!peer || peer.destroyed || MP.peer !== peer) return; if (!peer.disconnected) return; MP.status = 'connecting'; mpRender();
+  clearTimeout(MP.rcT); MP.bo = Math.min(15000, (MP.bo || 1000) * 1.7); MP.rcT = setTimeout(() => {
+    if (!peer.destroyed && MP.peer === peer && peer.disconnected) { try { peer.reconnect(); } catch (e) {} setTimeout(() => { if (!peer.destroyed && MP.peer === peer && peer.disconnected) mpReconnect(peer); }, 4000); }
+  }, MP.bo);
+}
+function mpWatch() { // safety net: runs every few seconds and whenever the tab comes back
+  if (!MP.wanted) return; const p = MP.peer;
+  if (!p || p.destroyed) { if (!MP.starting && !MP.conn) { MP.status = 'connecting'; mpRender(); mpStart().catch(() => {}); } }
+  else if (p.disconnected && !p.destroyed) { try { p.reconnect(); } catch (e) {} }
+  else if (!p.open && !MP.starting) { MP.status = 'connecting'; mpRender(); }
+}
+setInterval(mpWatch, 6000); document.addEventListener('visibilitychange', () => { if (!document.hidden) mpWatch(); }); addEventListener('online', mpWatch);
 function mpMsg(m) { const e = $('mpMsg'); e.textContent = m; clearTimeout(mpMsg.t); mpMsg.t = setTimeout(() => { if (e.textContent === m) e.textContent = ''; }, 5000); }
 function mpSendTo(conn, o) { try { if (conn && conn.open) conn.send(o); } catch (e) {} }
 function mpPingOne(code) {
@@ -769,6 +787,13 @@ function duelEnded(note, won) { // opponent lost / left: we win
   if (!G || !G.duel || state !== 'play') return;
   G.duelNote = note || 'Their farm fell!'; state = 'win'; held.clear(); sfx('win'); closeShop(true); closeMix(); clearInterval(MP.stTimer);
 }
+// Link keepalive: a plain timer (still ticks in a background tab). Both sides send a ping; silence for 30s ends the game.
+setInterval(() => {
+  if (!G || !MP.conn || state !== 'play' || !(G.mp || G.duel)) return; mpSendTo(MP.conn, { t: 'ka' });
+  const quiet = performance.now() - MP.lastSeen; if (quiet > 30000) { if (G.mp) mpGameLost('Lost the connection to your partner.'); else duelEnded('Lost the connection to your rival.'); }
+}, 2000);
+// A host whose tab is hidden gets no animation frames, so step the shared game from a timer to keep the guest playing.
+setInterval(() => { if (document.hidden && G && G.hostMP && state === 'play') { const now = performance.now(), dt = Math.min(1.5, (now - last) / 1000); if (dt > 0.4) { last = now; try { update(dt); } catch (e) {} } } }, 500);
 function mpLeave() { // return to title after a duel / shared game
   clearInterval(MP.stTimer); const c = MP.conn; MP.conn = null; MP.opp = null; if (c) { mpSendTo(c, { t: 'bye' }); setTimeout(() => { try { c.close(); } catch (e) {} }, 400); }
   GM.units.clear(); GM.foes.clear(); closeShop(true); closeMix(); newRun('solo'); state = 'title';
@@ -1584,6 +1609,7 @@ function render() {
     if (FX.toast) { ctx.globalAlpha = Math.min(1, FX.toast.t * 2); txt(FX.toast.txt, W / 2, H - BOT - 36, 19, FX.toast.col, 'center'); ctx.globalAlpha = 1; }
     if (FX.banner) { const b = FX.banner, a = Math.min(1, b.t * 1.5, (2.8 - b.t) * 4 + 0.2), sc = 1 + Math.max(0, (2.8 - b.t) < 0.25 ? (0.25 - (2.8 - b.t)) * 1.6 : 0); ctx.globalAlpha = a; ctx.save(); ctx.translate(W / 2, 160); ctx.scale(sc, sc); txt(b.txt, 0, 0, 56, b.col, 'center'); ctx.restore(); if (b.sub) txt(b.sub, W / 2, 208, 19, '#ffe9a8', 'center'); ctx.globalAlpha = 1; }
   }
+  if (state === 'play' && (G.mp || G.duel) && G.lag > 4000) { const q = Math.round(G.lag / 1000); ctx.fillStyle = 'rgba(20,10,2,.7)'; rr(W / 2 - 190, TOP + 10, 380, 30, 15); ctx.fill(); ptxt(`Connection hiccup... waiting for ${MP.opp ? MP.opp.name : 'your friend'} (${q}s)`, W / 2, TOP + 25, 14, '#ffd27a', 'center'); }
   if (state === 'pause') drawPanel([['Press P / Esc / click to resume']], 'Paused', 'M toggles sound');
   if (state === 'win' && G.duel) drawPanel([['You beat ' + MP.opp.name + (G.duelNote ? ' - ' + G.duelNote : '!'), '#2d7a1f'], [`Your farm survived to wave ${G.wave}`], [`${G.kills} pests squashed · ${G.harv} fruit harvested`]], 'DUEL WON!', 'Press ENTER or tap to leave', '#2d7a1f');
   else if (state === 'lose' && G.duel) drawPanel([['Your farm fell on wave ' + G.wave + '.', '#c0392b'], [`${MP.opp ? MP.opp.name : 'Your rival'} wins this one.`], [`${G.kills} pests squashed · ${G.harv} fruit harvested`]], 'DUEL LOST', 'Press ENTER or tap to leave', '#c0392b');
@@ -1599,8 +1625,8 @@ function render() {
 
 // ---------------------------------------------------------------- loop
 function update(dt) {
-  mpSync(); if (G && G.duel && state === 'play' && MP.conn && performance.now() - MP.lastSeen > 10000) duelEnded('Your rival stopped responding.');
-  if (G && G.mp && state === 'play' && MP.conn) { if (performance.now() - MP.lastSeen > 10000) mpGameLost('Your partner stopped responding.'); else if (G.remote && (G.pingT = (G.pingT || 0) + dt) > 2) { G.pingT = 0; mpSendTo(MP.conn, { t: 'act', k: 'ping' }); } }
+  mpSync(); if (G && G.duel && state === 'play' && MP.conn) G.lag = performance.now() - MP.lastSeen;
+  if (G && G.mp && state === 'play' && MP.conn) G.lag = performance.now() - MP.lastSeen;
   FX.t += dt; if (FX.toast && (FX.toast.t -= dt) <= 0) FX.toast = null; if (FX.banner && (FX.banner.t -= dt) <= 0) FX.banner = null;
   FX.shake = Math.max(0, FX.shake - dt * 30); FX.flash = Math.max(0, FX.flash - dt * 1.5);
   if (!G) return;
