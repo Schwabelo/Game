@@ -56,6 +56,8 @@
   .frow .dot{width:12px;height:12px;border-radius:50%;background:#aaa;border:2px solid #7a5a3a}
   .frow .dot.on{background:#4cd137}.frow .dot.busy{background:#f0a020}
   .frow .nm{font-weight:bold;font-size:15px}.frow .nm small{font-weight:normal;color:#7a5a3a;margin-left:6px;font-family:ui-monospace,Menlo,Consolas,monospace}
+  #ogBtn{position:fixed;left:14px;top:58px;text-align:left;line-height:1.25;z-index:4;display:none;font:bold 15px "Trebuchet MS",system-ui,sans-serif;border:0;border-radius:12px;padding:10px 16px;background:#8a6a44;color:#fff;cursor:pointer;box-shadow:0 4px 0 #5a4228}
+  #ogBtn.on{background:#f0b020;color:#3b2612;box-shadow:0 4px 0 #a87510}
   #duelBtn{position:fixed;right:14px;bottom:14px;z-index:4;display:none;font:bold 16px "Trebuchet MS",system-ui,sans-serif;border:0;border-radius:12px;padding:11px 18px;background:#c0392b;color:#fff;cursor:pointer;box-shadow:0 4px 0 #8a2218}
   #closeShop{background:#d9822b;box-shadow:0 3px 0 #9a5a18;width:100%;padding:10px;font-size:15px}
 </style>
@@ -91,6 +93,7 @@
   <div id="mpMsg" style="min-height:16px;font-size:13px;color:#c0392b;font-weight:bold"></div>
   <button id="closeMp" style="font:bold 15px 'Trebuchet MS',system-ui,sans-serif;border:0;border-radius:8px;padding:10px;width:100%;background:#d9822b;color:#fff;cursor:pointer;box-shadow:0 3px 0 #9a5a18;margin-top:6px">Close</button>
 </div></div>
+<button id="ogBtn"></button>
 <button id="duelBtn">&#9876; Play online [D]</button>
 
 <script>
@@ -619,10 +622,10 @@ document.getElementById('closeShop').addEventListener('click', () => closeShop()
 const held = new Set();
 const soloish = () => !G.duel && G.mode === 'solo', isMulti = () => G && G.mode !== 'solo';
 const kIdx = k => k === '-' ? 10 : (+k + 9) % 10, fIdx = c => { const m = /^Digit(\d)$/.exec(c); return m ? (+m[1] + 9) % 10 : c === 'Minus' ? 10 : -1; };
-function startMode(mode, opts = {}) { newRun(mode); state = 'play'; G.me = opts.me | 0; G.hostMP = !!opts.host; G.remote = !!opts.remote; held.clear();
+function startMode(mode, opts = {}) { setOG(false); newRun(mode); state = 'play'; G.me = opts.me | 0; G.hostMP = !!opts.host; G.remote = !!opts.remote; held.clear();
   banner(mode === 'pvp' ? 'PvP!' : 'Co-op!', mode === 'pvp' ? 'Push your rally flag toward their base to attack' : 'One base, two wheels. Defend it together!'); }
 function pvpOver(loser) { state = loser === G.me ? 'lose' : 'win'; G.pvpLoser = loser; if (G.hostMP) mpNotifyEnd(loser === 1 ? 'lose' : 'win', loser); held.clear(); sfx(state); closeShop(true); closeMix(); }
-function startRun(duel) { newRun(); state = 'play'; if (duel) { G.duel = duel; G.endless = true; banner('Duel vs ' + duel.name, 'Survive, and send pests with Q W E R!'); } else banner('Fruit Legion', 'Plant fruit on the wheel. Wave 1 in 40s.'); }
+function startRun(duel) { setOG(ogOn && !duel); newRun(); state = 'play'; if (duel) { G.duel = duel; G.endless = true; banner('Duel vs ' + duel.name, 'Survive, and send pests with Q W E R!'); } else banner('Fruit Legion', 'Plant fruit on the wheel. Wave 1 in 40s.'); }
 function setRally(x, y) { const lo = LAYN === 'solo' ? C.x + PLAT_R + 40 : 300, hi = LAYN === 'pvp' ? W - 300 : W - 50; G.rally.x = clamp(x, lo, hi); G.rally.y = clamp(y, TOP + 60, H - BOT - 58); if (G.remote) gsend({ k: 'rally', x: Math.round(G.rally.x), y: Math.round(G.rally.y) }); }
 function fieldClick(x, y) {
   if (G.armed) { if (G.juiceCd <= 0) castJuice(x, y); return; }
@@ -890,14 +893,21 @@ $('mpAdd').addEventListener('click', () => { const c = mpNorm($('mpAddCode').val
 $('closeMp').addEventListener('click', closeMp);
 mpEl.addEventListener('pointerdown', e => { if (e.target === mpEl) closeMp(); });
 const duelBtn = $('duelBtn'); duelBtn.addEventListener('click', openMp);
-function mpSync() { const v = state === 'title' && !MP.open && !mpBusy(); if (duelBtn._v !== v) { duelBtn._v = v; duelBtn.style.display = v ? 'block' : 'none'; } }
+// secret: tap W A S D quickly on the title screen to reveal the OG Banana toggle (original banana stats, solo only)
+const BAN_NEW = { hp: FRUITS.banana.hp, dmg: FRUITS.banana.dmg }, BAN_OG = { hp: 30, dmg: 9 }, ogBtn = $('ogBtn');
+let ogOn = !!lsGet('fl_og', false), ogShown = ogOn, cheatBuf = [];
+function setOG(on) { const b = on ? BAN_OG : BAN_NEW; FRUITS.banana.hp = b.hp; FRUITS.banana.dmg = b.dmg; }
+function ogRender() { ogBtn.className = ogOn ? 'on' : ''; ogBtn.innerHTML = `OG Bananas: ${ogOn ? 'ON' : 'OFF'}<br><small style="font-weight:normal;font-size:12px">OG: HP ${BAN_OG.hp} · DMG ${BAN_OG.dmg}<br>Now: HP ${BAN_NEW.hp} · DMG ${BAN_NEW.dmg}</small>`; }
+ogBtn.addEventListener('click', () => { ogOn = !ogOn; lsSet('fl_og', ogOn); ogRender(); sfx('buy'); });
+function cheatKey(k) { const now = performance.now(); cheatBuf.push({ k, t: now }); if (cheatBuf.length > 4) cheatBuf.shift(); if (cheatBuf.length === 4 && cheatBuf.map(q => q.k).join('') === 'wasd' && now - cheatBuf[0].t < 1500 && cheatBuf.every((q, i) => !i || q.t - cheatBuf[i - 1].t < 500)) { cheatBuf = []; ogShown = true; ogRender(); sfx('coin'); return true; } return false; }
+function mpSync() { const og = state === 'title' && ogShown && !MP.open && !mpBusy(); if (ogBtn._v !== og) { ogBtn._v = og; ogBtn.style.display = og ? 'block' : 'none'; } const v = state === 'title' && !MP.open && !mpBusy(); if (duelBtn._v !== v) { duelBtn._v = v; duelBtn.style.display = v ? 'block' : 'none'; } }
 addEventListener('beforeunload', () => { if (MP.conn) mpSendTo(MP.conn, { t: 'bye' }); });
 
 addEventListener('keydown', e => {
   if (e.target && e.target.tagName === 'INPUT' && e.target.type === 'text') return;
   const k = e.key.toLowerCase(); if (MP.open) { if (k === 'escape') closeMp(); return; } if ([' ', 'arrowup', 'arrowdown'].includes(k)) e.preventDefault(); ac();
   if (k === 'm' && !e.repeat) { muted = !muted; return; }
-  if (state === 'title') { if (!e.repeat && (k === 'enter' || k === ' ')) startRun(); else if (k === 'd' && !e.repeat) openMp(); return; }
+  if (state === 'title') { if (!e.repeat && cheatKey(k)) return; if (!e.repeat && (k === 'enter' || k === ' ')) startRun(); else if (k === 'd' && !e.repeat) openMp(); return; }
   if (G && (G.duel || isMulti()) && (state === 'win' || state === 'lose')) { if (k === 'enter') mpLeave(); return; }
   if (state === 'win') { if (k === 'enter') { G.endless = true; state = 'play'; } else if (k === 'n') startRun(); return; }
   if (state === 'lose') { if (k === 'enter') state = 'title'; return; }
